@@ -2,13 +2,22 @@
 
 The notebook is self-contained: each script is embedded with %%writefile so
 src/ stays the single source of truth. Run:  python tools/build_notebook.py
+
+Variants for a specific Kaggle run override config values without editing the
+committed notebook, e.g. a training-only run:
+  python tools/build_notebook.py --out run/nb.ipynb --set RUN_TEST_INFERENCE=False
 """
+import argparse
 import json
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-OUT = os.path.join(ROOT, "notebooks", "ruet_datathon_bangla_vqa.ipynb")
+_ap = argparse.ArgumentParser()
+_ap.add_argument("--out", default=os.path.join(ROOT, "notebooks", "ruet_datathon_bangla_vqa.ipynb"))
+_ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override a config line")
+ARGS = _ap.parse_args()
+OUT = ARGS.out
 
 
 def md(text):
@@ -63,6 +72,7 @@ PRED_DIR      = f"{WORK}/preds"
 RUN_ZERO_SHOT_VAL = True    # baseline accuracy of the untuned model on the held-out split
 DO_TRAIN          = True    # QLoRA fine-tuning (single T4)
 FULL_TRAIN        = False   # True = also train on the validation split (use for the final submission)
+RUN_TEST_INFERENCE = True   # predict the test set and write submission.csv (never auto-submits)
 TRAIN_EPOCHS      = 2
 TRAIN_HOURS       = 6.0     # wall-clock budget for training, leaves time for test inference
 VAL_FRAC          = 0.10
@@ -187,12 +197,15 @@ if RUN_ZERO_SHOT_VAL:
     md("## 8. Test inference and submission"),
     code(
         """
-run_sharded(["--split", "test", "--adapter", ADAPTER_DIR], "ft_test")
-stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_test_shard*.jsonl",
-        "--order-jsonl", f"{DATA_ROOT}/test.jsonl", "--out", f"{WORK}/submission.csv"])
-import pandas as pd
-sub = pd.read_csv(f"{WORK}/submission.csv")
-print(sub.shape, sub.answer.value_counts().to_dict()); sub.head()
+if RUN_TEST_INFERENCE:
+    run_sharded(["--split", "test", "--adapter", ADAPTER_DIR], "ft_test")
+    stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_test_shard*.jsonl",
+            "--order-jsonl", f"{DATA_ROOT}/test.jsonl", "--out", f"{WORK}/submission.csv"])
+    import pandas as pd
+    sub = pd.read_csv(f"{WORK}/submission.csv")
+    print(sub.shape, sub.answer.value_counts().to_dict())
+else:
+    print("RUN_TEST_INFERENCE=False: skipped test inference (training-only run)")
 """
     ),
     md(
@@ -220,7 +233,15 @@ nb = {
     "nbformat": 4,
     "nbformat_minor": 5,
 }
-os.makedirs(os.path.dirname(OUT), exist_ok=True)
+for kv in ARGS.set:  # apply config overrides to the configuration cell
+    key, value = kv.split("=", 1)
+    cfg = next(c for c in cells if c["cell_type"] == "code" and any(l.startswith("MODEL_ID") for l in c["source"]))
+    hits = [i for i, l in enumerate(cfg["source"]) if l.split("=")[0].strip() == key]
+    if not hits:
+        raise SystemExit(f"unknown config key: {key}")
+    cfg["source"][hits[0]] = f"{key} = {value}  # overridden at build time\n"
+
+os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(nb, f, ensure_ascii=False, indent=1)
 print("wrote", OUT, "with", len(cells), "cells")
