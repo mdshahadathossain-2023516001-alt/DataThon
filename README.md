@@ -1,0 +1,119 @@
+# RUET CSE Fest 2k27 AI Datathon — Bengali Visual Multiple-Choice QA
+
+Solution for the RUET CSE Fest 2k27 AI Datathon (online qualifier on Kaggle).
+
+## Task
+
+Each sample is an image, a Bengali question (`question_bn`) and five Bengali options (`options_bn`, A–E).
+Predict the correct letter. Submission format: `id,answer`.
+
+| split | samples | labels |
+|---|---|---|
+| train | 2,976 | A 642 · B 618 · C 600 · D 604 · E 512 |
+| test | 3,947 | — |
+
+Questions mix visual recognition (what is the person doing, what colour is the bucket), OCR of Bengali text
+in the image (what is written on the placard), and Bangladesh-specific knowledge (who designed this monument,
+which district is known for this fruit, which full-moon festival is this procession for). About 355 test
+questions share their wording with a training question, but the images and answers differ.
+
+## Approach
+
+```
+image ─┐
+       ├─► Qwen2.5-VL-7B-Instruct (4-bit NF4 LLM + fp16 vision tower) + LoRA ─► logits of "A".."E" ─► softmax
+prompt ┘        (Bengali question + lettered options + instruction)
+          × 5 cyclic option shifts (TTA), mapped back to original order and averaged ─► argmax
+```
+
+1. **Backbone.** Open-weight `Qwen/Qwen2.5-VL-7B-Instruct`, chosen for strong OCR and multilingual ability.
+   On a T4 it is loaded in 4-bit NF4 (vision tower and `lm_head` stay fp16), fp16 compute, SDPA attention
+   (T4 has no bf16 or FlashAttention-2).
+2. **Letter scoring instead of generation.** One forward pass per prompt; we read the next-token logits of the
+   five letter tokens and softmax over them. No parsing failures, and we get calibrated probabilities for
+   ensembling.
+3. **QLoRA fine-tuning** (`src/train.py`): LoRA r=16, α=32 on all language-model attention and MLP
+   projections. The vision encoder is frozen. The loss is a 5-way cross-entropy over the same letter logits used
+   at inference. Optimiser: AdamW at lr 1e-4 with cosine decay and 5% warm-up, effective batch 8, 2 epochs,
+   fp16 autocast with gradient scaling, and gradient checkpointing.
+4. **Option-permutation augmentation.** Every time a training sample is drawn its options are shuffled and the
+   label is remapped. This removes the position prior (E is the rarest answer in train) and multiplies the
+   effective data.
+5. **Cyclic-permutation TTA** (`src/infer.py`). Each sample is scored 5 times, with every option shown once in
+   every position. This cancels the model's letter bias.
+6. **Two-GPU sharding.** One inference process per T4 on disjoint shards; `src/merge.py` joins them, can
+   ensemble runs (for example fine-tuned plus zero-shot), and prints accuracy when labels exist.
+7. **Image budget.** Images are resized to at most `512·28·28` pixels (about 512 visual tokens). This bounds
+   time and memory for the 10k-sample hidden test.
+
+Validation is a deterministic, label-stratified 10% hold-out of `train.jsonl` (seed 42), identical in every
+script. `FULL_TRAIN=True` retrains on all 2,976 samples for the final submission.
+
+## Rule compliance (Rulebook §4–§6)
+
+- All training and inference run in a **Kaggle notebook on 2× Tesla T4**. Nothing was trained on a
+  personal machine.
+- **No external APIs** (no LLM, embedding or search calls) at any stage. Internet is used only during setup to
+  `pip install` standard libraries and download the open-weight checkpoint from the Hugging Face Hub.
+- The inference pipeline is fully offline once the weights are local. Attach the checkpoint and adapter as
+  Kaggle datasets and set `MODEL_ID` / `ADAPTER_DIR` to those paths.
+- No hand-labelling, ID-based rules or leakage exploitation. Predictions come only from the model.
+- The organizer dataset is **not** committed to this repository (`.gitignore`), as §4 forbids redistribution.
+- Estimated budget for one session: about 3–4 h training plus about 2 h for test inference with 5× TTA on two
+  GPUs. This is under the 12 h limit, and a wall-clock guard (`--time-budget-hours`) stops training early and
+  still saves the adapter.
+
+## Repository layout
+
+```
+src/common.py      data loading, deterministic split, image resizing, prompt, model loading, letter scoring
+src/train.py       QLoRA fine-tuning (single T4)
+src/infer.py       sharded inference with cyclic TTA -> per-sample probabilities (jsonl)
+src/merge.py       merge shards / ensemble runs -> submission.csv (+ accuracy if labelled)
+tools/build_notebook.py   regenerates the Kaggle notebook from src/
+notebooks/ruet_datathon_bangla_vqa.ipynb   end-to-end Kaggle notebook
+```
+
+## Reproduce on Kaggle
+
+1. Create a Kaggle notebook and attach the competition data. Set **Accelerator: GPU T4 ×2** and turn
+   **Internet on** for setup.
+2. Upload `notebooks/ruet_datathon_bangla_vqa.ipynb` (File → Import Notebook) and **Run All**.
+3. The notebook runs, in order: the zero-shot validation baseline, QLoRA training, fine-tuned validation, and
+   test inference. It writes `/kaggle/working/submission.csv`.
+4. Save the output `adapter/` folder as a Kaggle dataset. Later sessions can set `DO_TRAIN=False` and
+   `ADAPTER_DIR=/kaggle/input/<adapter-dataset>` to skip training.
+
+Command-line equivalent (inside Kaggle):
+
+```bash
+python src/train.py --out /kaggle/working/adapter --epochs 2
+CUDA_VISIBLE_DEVICES=0 python src/infer.py --split test --adapter /kaggle/working/adapter --shard 0 --num-shards 2 &
+CUDA_VISIBLE_DEVICES=1 python src/infer.py --split test --adapter /kaggle/working/adapter --shard 1 --num-shards 2 &
+wait
+python src/merge.py --pred "/kaggle/working/preds/ft_test_shard*.jsonl" --order-jsonl <data>/test.jsonl --out submission.csv
+```
+
+Hidden test or any organizer-format file:
+
+```bash
+python src/infer.py --model-id <local-ckpt> --adapter <adapter> --input-jsonl hidden.jsonl --image-root <dir> --shard 0 --num-shards 1
+python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --order-jsonl hidden.jsonl --out predictions.csv
+```
+
+## Results
+
+| run | val acc (297 held-out) | public LB |
+|---|---|---|
+| Zero-shot Qwen2.5-VL-7B + 5× TTA | _fill after Kaggle run_ | |
+| QLoRA fine-tuned + 5× TTA | _fill after Kaggle run_ | |
+| Fine-tuned + zero-shot ensemble (0.7/0.3) | _fill after Kaggle run_ | |
+
+Ablations worth reporting for the paper: TTA 1 vs 5 shifts; with and without option-permutation augmentation;
+`MAX_PIXELS` 256/512/1024 tokens; LoRA rank; 7B vs a larger or newer VLM.
+
+## Third-party resources
+
+- Qwen2.5-VL (Apache-2.0): https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct
+- Hugging Face `transformers`, `peft`, `accelerate`, `bitsandbytes`
+- QLoRA: Dettmers et al., 2023. LoRA: Hu et al., 2021.

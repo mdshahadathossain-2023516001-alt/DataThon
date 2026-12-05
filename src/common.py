@@ -1,0 +1,223 @@
+"""Shared utilities for the RUET CSE Fest 2k27 AI Datathon solution.
+
+Task: Bengali, culturally grounded visual multiple-choice QA.
+Each sample = one image + a Bengali question + 5 Bengali options (A-E).
+We score the 5 option letters with a vision-language model (VLM) and pick
+the most likely one.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import math
+import os
+import random
+from typing import Iterable
+
+LETTERS = "ABCDE"
+DEFAULT_MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
+
+SYSTEM_PROMPT = (
+    "You are an expert on Bangladesh: its culture, history, geography, food, "
+    "festivals, flora and fauna, landmarks, people and everyday life. You read "
+    "Bengali (Bangla) fluently and look at images carefully, including any text "
+    "written in them."
+)
+
+INSTRUCTION_BN = "ছবিটি ভালোভাবে দেখে প্রশ্নটির সঠিক উত্তরের অক্ষরটি (A, B, C, D অথবা E) লিখুন।"
+INSTRUCTION_EN = "Answer with only the letter (A, B, C, D or E) of the correct option."
+
+
+# --------------------------------------------------------------------------- data
+def load_jsonl(path: str) -> list[dict]:
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def find_data_root(hint: str | None = None) -> str:
+    """Return the folder holding train.jsonl / test.jsonl / images/.
+
+    Works locally and on Kaggle (searches /kaggle/input recursively)."""
+    candidates = []
+    if hint:
+        candidates.append(hint)
+    candidates += [".", "..", "/kaggle/input"]
+    for c in candidates:
+        if os.path.isfile(os.path.join(c, "test.jsonl")):
+            return os.path.abspath(c)
+    for c in candidates:
+        hits = glob.glob(os.path.join(c, "**", "test.jsonl"), recursive=True)
+        if hits:
+            return os.path.dirname(os.path.abspath(hits[0]))
+    raise FileNotFoundError("Could not find test.jsonl; pass --data-root explicitly.")
+
+
+def split_train_val(records: list[dict], val_frac: float, seed: int) -> tuple[list[dict], list[dict]]:
+    """Deterministic, label-stratified train/val split (same result in every script)."""
+    if val_frac <= 0:
+        return list(records), []
+    by_label: dict[str, list[dict]] = {}
+    for r in sorted(records, key=lambda r: r["id"]):
+        by_label.setdefault(r.get("answer", "?"), []).append(r)
+    rng = random.Random(seed)
+    train, val = [], []
+    for label in sorted(by_label):
+        group = by_label[label]
+        rng.shuffle(group)
+        n_val = int(round(len(group) * val_frac))
+        val += group[:n_val]
+        train += group[n_val:]
+    return sorted(train, key=lambda r: r["id"]), sorted(val, key=lambda r: r["id"])
+
+
+def shard(items: list, shard_idx: int, num_shards: int) -> list:
+    return items[shard_idx::num_shards]
+
+
+# ------------------------------------------------------------------------ images
+def load_image(path: str, max_pixels: int, min_pixels: int = 128 * 28 * 28):
+    """Open an image as RGB and rescale it so its area lies in [min_pixels, max_pixels].
+
+    Capping the area caps the number of visual tokens, which bounds memory and
+    time on 16 GB T4 GPUs regardless of the VLM's own processor defaults."""
+    from PIL import Image, ImageOps
+
+    img = Image.open(path)
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    w, h = img.size
+    area = w * h
+    scale = 1.0
+    if area > max_pixels:
+        scale = math.sqrt(max_pixels / area)
+    elif area < min_pixels:
+        scale = math.sqrt(min_pixels / area)
+    if scale != 1.0:
+        nw, nh = max(28, int(w * scale)), max(28, int(h * scale))
+        img = img.resize((nw, nh), Image.BICUBIC)
+    return img
+
+
+# ------------------------------------------------------------------------ prompts
+def permute_options(options: list[str], perm: Iterable[int]) -> list[str]:
+    """perm[j] = index of the original option shown at position j."""
+    return [options[p] for p in perm]
+
+
+def cyclic_perm(shift: int, n: int = 5) -> list[int]:
+    return [(j + shift) % n for j in range(n)]
+
+
+def build_user_text(question: str, options: list[str]) -> str:
+    lines = [f"প্রশ্ন: {question.strip()}", "বিকল্পসমূহ:"]
+    for letter, opt in zip(LETTERS, options):
+        lines.append(f"{letter}. {str(opt).strip()}")
+    lines += ["", INSTRUCTION_BN, INSTRUCTION_EN]
+    return "\n".join(lines)
+
+
+def build_messages(question: str, options: list[str]) -> list[dict]:
+    return [
+        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "image"},
+                {"type": "text", "text": build_user_text(question, options)},
+            ],
+        },
+    ]
+
+
+def build_prompt(processor, question: str, options: list[str]) -> str:
+    return processor.apply_chat_template(
+        build_messages(question, options), tokenize=False, add_generation_prompt=True
+    )
+
+
+# ------------------------------------------------------------------------- model
+def load_processor(model_id: str):
+    from transformers import AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
+    processor.tokenizer.padding_side = "left"
+    if processor.tokenizer.pad_token is None:
+        processor.tokenizer.pad_token = processor.tokenizer.eos_token
+    return processor
+
+
+def load_model(model_id: str, quant: str = "4bit", adapter: str | None = None, device_map=None):
+    """Load the VLM for a Tesla T4 (fp16 only, no bf16 / flash-attn).
+
+    quant='4bit' -> NF4 language model (vision tower and lm_head stay fp16).
+    quant='none' -> full fp16 (needs both T4s via device_map='auto' for 7B)."""
+    import torch
+    from transformers import AutoModelForImageTextToText, BitsAndBytesConfig
+
+    kwargs = dict(torch_dtype=torch.float16, attn_implementation="sdpa", trust_remote_code=True)
+    if quant == "4bit":
+        kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=torch.float16,
+            llm_int8_skip_modules=["visual", "vision_tower", "lm_head", "merger"],
+        )
+    kwargs["device_map"] = device_map if device_map is not None else ({"": 0} if quant == "4bit" else "auto")
+    model = AutoModelForImageTextToText.from_pretrained(model_id, **kwargs)
+    if adapter:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, adapter)
+    model.eval()
+    return model
+
+
+def letter_token_ids(tokenizer) -> list[int]:
+    ids = []
+    for letter in LETTERS:
+        toks = tokenizer.encode(letter, add_special_tokens=False)
+        ids.append(toks[0])
+    assert len(set(ids)) == len(LETTERS), f"letter tokens collide: {ids}"
+    return ids
+
+
+def model_device(model):
+    import torch
+
+    for p in model.parameters():
+        if p.device.type == "cuda":
+            return p.device
+    return torch.device("cpu")
+
+
+def last_token_logits(model, inputs):
+    """Next-token logits at the final prompt position, shape [batch, vocab].
+
+    Uses logits_to_keep=1 so we never materialise [seq, vocab] logits."""
+    try:
+        out = model(**inputs, logits_to_keep=1, use_cache=False)
+    except TypeError:
+        out = model(**inputs, use_cache=False)
+    return out.logits[:, -1, :]
+
+
+def encode(processor, prompts: list[str], images: list, device):
+    inputs = processor(text=prompts, images=images, padding=True, return_tensors="pt")
+    return {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+
+
+def set_seed(seed: int):
+    random.seed(seed)
+    try:
+        import numpy as np
+
+        np.random.seed(seed)
+    except ImportError:
+        pass
+    try:
+        import torch
+
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+    except ImportError:
+        pass

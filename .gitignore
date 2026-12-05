@@ -1,0 +1,13 @@
+# Organizer data must not be redistributed (Rulebook §4)
+images/
+*.jsonl
+sample_submission.csv
+submission.csv
+# outputs / weights
+preds/
+adapter/
+logs/
+*.safetensors
+*.bin
+__pycache__/
+.ipynb_checkpoints/
