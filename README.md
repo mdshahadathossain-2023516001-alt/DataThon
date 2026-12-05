@@ -105,9 +105,14 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 
 | run | val acc (297 held-out) | public LB |
 |---|---|---|
-| Zero-shot Qwen2.5-VL-7B + 5× TTA | _fill after Kaggle run_ | |
-| QLoRA fine-tuned + 5× TTA | _fill after Kaggle run_ | |
-| Fine-tuned + zero-shot ensemble (0.7/0.3) | _fill after Kaggle run_ | |
+| Zero-shot Qwen2.5-VL-7B + 5× TTA | 56.9% (169/297) | not submitted |
+| **QLoRA fine-tuned + 5× TTA** | **70.7% (210/297)** | not submitted |
+| Fine-tuned + zero-shot ensemble (0.7/0.3) | 70.0% (208/297) | not submitted |
+
+Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
+Inference on the 297 validation samples with 5× TTA takes about 15 min per shard on 2× T4 (about 1.2 s per
+forward pass). Fine-tuning adds +13.8 points over zero-shot. Adding the zero-shot model to an ensemble does
+not help, so the fine-tuned model alone is the default for the test set.
 
 Ablations worth reporting for the paper: TTA 1 vs 5 shifts; with and without option-permutation augmentation;
 `MAX_PIXELS` 256/512/1024 tokens; LoRA rank; 7B vs a larger or newer VLM.
