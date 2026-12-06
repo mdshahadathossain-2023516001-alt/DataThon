@@ -135,10 +135,40 @@ def build_prompt(processor, question: str, options: list[str]) -> str:
 
 
 # ------------------------------------------------------------------------- model
+def _patched_processor_dir(model_id: str) -> str:
+    """Work around checkpoint copies whose preprocessor_config.json predates the Qwen2.5-VL release.
+
+    The Kaggle Models copy of Qwen2.5-VL-7B-Instruct (v2) names the image processor
+    "Qwen2_5_VLImageProcessor", a class transformers never shipped (the release uses
+    Qwen2VLImageProcessor). Returns a temp folder with copies of the small non-weight
+    files and a fixed config, or model_id unchanged when no fix is needed."""
+    cfg_path = os.path.join(model_id, "preprocessor_config.json")
+    if not os.path.isfile(cfg_path):
+        return model_id  # hub id or folder without the file
+    with open(cfg_path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    if cfg.get("image_processor_type") != "Qwen2_5_VLImageProcessor":
+        return model_id
+    import shutil
+    import tempfile
+
+    cfg["image_processor_type"] = "Qwen2VLImageProcessor"
+    out = tempfile.mkdtemp(prefix="processor_")
+    for name in os.listdir(model_id):
+        if name != "preprocessor_config.json" and not name.endswith(".safetensors"):
+            src = os.path.join(model_id, name)
+            if os.path.isfile(src):
+                shutil.copy(src, out)
+    with open(os.path.join(out, "preprocessor_config.json"), "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    print(f"patched pre-release image_processor_type in {cfg_path}", flush=True)
+    return out
+
+
 def load_processor(model_id: str):
     from transformers import AutoProcessor
 
-    processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
+    processor = AutoProcessor.from_pretrained(_patched_processor_dir(model_id), trust_remote_code=True)
     processor.tokenizer.padding_side = "left"
     if processor.tokenizer.pad_token is None:
         processor.tokenizer.pad_token = processor.tokenizer.eos_token
