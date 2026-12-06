@@ -61,6 +61,11 @@ script. `FULL_TRAIN=True` retrains on all 2,976 samples for the final submission
   - the trained adapter, published as a private Kaggle dataset;
   - a wheels folder for `transformers`, `peft`, `accelerate` and `bitsandbytes`, built by a small CPU
     notebook with `pip download`, so the pip install step works without internet.
+
+  Verified: a run with Internet off, using only these attached inputs, reproduces the validation score
+  exactly (70.7%, 210/297). The Kaggle Models copy of the 7B checkpoint is a pre-release snapshot whose
+  `preprocessor_config.json` names a class transformers never shipped (`Qwen2_5_VLImageProcessor`);
+  `common.load_processor` fixes the name in a temporary copy of the small config files.
 - No hand-labelling, ID-based rules or leakage exploitation. Predictions come only from the model.
 - The organizer dataset is **not** committed to this repository (`.gitignore`), as §4 forbids redistribution.
 - Estimated budget for one session: about 3–4 h training plus about 2 h for test inference with 5× TTA on two
@@ -116,6 +121,7 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 | Zero-shot Qwen2.5-VL-7B + 5× TTA | 56.9% (169/297) | — |
 | **QLoRA fine-tuned + 5× TTA** | **70.7% (210/297)** | **0.6854** |
 | Fine-tuned + zero-shot ensemble (0.7/0.3) | 70.0% (208/297) | — |
+| Fine-tuned, fully offline (Internet off, attached checkpoint) | 70.7% (210/297) | — |
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
 Inference on the 297 validation samples with 5× TTA takes about 15 min per shard on 2× T4 (about 1.2 s per
