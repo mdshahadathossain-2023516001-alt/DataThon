@@ -113,14 +113,16 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 
 | run | val acc (297 held-out) | public LB |
 |---|---|---|
-| Zero-shot Qwen2.5-VL-7B + 5× TTA | 56.9% (169/297) | not submitted |
-| **QLoRA fine-tuned + 5× TTA** | **70.7% (210/297)** | not submitted |
-| Fine-tuned + zero-shot ensemble (0.7/0.3) | 70.0% (208/297) | not submitted |
+| Zero-shot Qwen2.5-VL-7B + 5× TTA | 56.9% (169/297) | — |
+| **QLoRA fine-tuned + 5× TTA** | **70.7% (210/297)** | **0.6854** |
+| Fine-tuned + zero-shot ensemble (0.7/0.3) | 70.0% (208/297) | — |
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
 Inference on the 297 validation samples with 5× TTA takes about 15 min per shard on 2× T4 (about 1.2 s per
 forward pass). Fine-tuning adds +13.8 points over zero-shot. Adding the zero-shot model to an ensemble does
-not help, so the fine-tuned model alone is the default for the test set.
+not help, so the fine-tuned model alone is the default for the test set. Test inference for 3,947 samples (5× TTA, 2× T4)
+took 198 min. The public leaderboard score (0.6854) is within 2.2 points of validation accuracy, so the
+297-sample hold-out is a reliable proxy.
 
 ### Error analysis (validation, `tools/error_analysis.py`)
 
