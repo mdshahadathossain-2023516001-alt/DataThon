@@ -63,6 +63,7 @@ Kaggle dataset/model and point `MODEL_ID` at it.
 import os, sys, glob, json, subprocess, time
 
 MODEL_ID      = "Qwen/Qwen2.5-VL-7B-Instruct"  # or a local path to an attached checkpoint (offline)
+MODEL_TYPE    = "qwen2_5_vl"  # config.json model_type of MODEL_ID, used to find an attached checkpoint
 DATA_ROOT     = None        # None = auto-detect the competition data under /kaggle/input
 WORK          = "/kaggle/working"
 SRC           = f"{WORK}/src"
@@ -71,6 +72,7 @@ PRED_DIR      = f"{WORK}/preds"
 
 RUN_ZERO_SHOT_VAL = True    # baseline accuracy of the untuned model on the held-out split
 DO_TRAIN          = True    # QLoRA fine-tuning (single T4)
+RUN_FT_VAL        = True    # fine-tuned model on the held-out split
 FULL_TRAIN        = False   # True = also train on the validation split (use for the final submission)
 RUN_TEST_INFERENCE = True   # predict the test set and write submission.csv (never auto-submits)
 TRAIN_EPOCHS      = 2
@@ -124,12 +126,12 @@ print("answer distribution:", sorted(Counter(r["answer"] for r in train_all).ite
 
 def _is_qwen25vl(cfg_path):
     try:
-        return json.load(open(cfg_path)).get("model_type") == "qwen2_5_vl"
+        return json.load(open(cfg_path)).get("model_type") == MODEL_TYPE
     except Exception:
         return False
 
 if not os.path.isdir(MODEL_ID):
-    # offline: prefer a checkpoint attached as a Kaggle Model (qwen-lm/qwen2.5-vl/transformers/7b-instruct)
+    # offline: prefer a checkpoint attached as a Kaggle Model (e.g. qwen-lm/qwen2.5-vl/transformers/7b-instruct)
     attached = sorted(os.path.dirname(p) for p in glob.glob("/kaggle/input/**/config.json", recursive=True)
                       if _is_qwen25vl(p) and os.path.exists(os.path.join(os.path.dirname(p), "preprocessor_config.json")))
     if attached:
@@ -139,7 +141,8 @@ if not os.path.isdir(MODEL_ID):
         MODEL_ID = snapshot_download(MODEL_ID)
 print("model at", MODEL_ID)
 
-if not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):
+NEED_ADAPTER = RUN_FT_VAL or RUN_TEST_INFERENCE
+if NEED_ADAPTER and not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):
     # inference-only run: use an adapter attached as a Kaggle dataset
     found = sorted(glob.glob("/kaggle/input/**/adapter_config.json", recursive=True))
     assert found, "DO_TRAIN=False but no adapter found: attach the adapter dataset or set ADAPTER_DIR"
@@ -212,12 +215,13 @@ print(open(f"{ADAPTER_DIR}/train_config.json").read() if os.path.exists(f"{ADAPT
     md("## 7. Fine-tuned model on the validation split\n(Not meaningful when `FULL_TRAIN=True`, because the split was trained on.)"),
     code(
         """
-run_sharded(["--split", "val", "--adapter", ADAPTER_DIR], "ft_val")
-stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_val_shard*.jsonl"])
-if RUN_ZERO_SHOT_VAL:
-    print("ensemble fine-tuned + zero-shot:")
-    stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_val_shard*.jsonl",
-            "--pred", f"{PRED_DIR}/zs_val_shard*.jsonl", "--weights", "0.7", "0.3"])
+if RUN_FT_VAL:
+    run_sharded(["--split", "val", "--adapter", ADAPTER_DIR], "ft_val")
+    stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_val_shard*.jsonl"])
+    if RUN_ZERO_SHOT_VAL:
+        print("ensemble fine-tuned + zero-shot:")
+        stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_val_shard*.jsonl",
+                "--pred", f"{PRED_DIR}/zs_val_shard*.jsonl", "--weights", "0.7", "0.3"])
 """
     ),
     md("## 8. Test inference and submission"),
