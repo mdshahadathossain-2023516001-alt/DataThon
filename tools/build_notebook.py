@@ -66,7 +66,7 @@ MODEL_ID      = "Qwen/Qwen2.5-VL-7B-Instruct"  # or a local path to an attached 
 DATA_ROOT     = None        # None = auto-detect the competition data under /kaggle/input
 WORK          = "/kaggle/working"
 SRC           = f"{WORK}/src"
-ADAPTER_DIR   = f"{WORK}/adapter"   # set to /kaggle/input/<your-adapter-dataset> to skip training
+ADAPTER_DIR   = f"{WORK}/adapter"   # with DO_TRAIN=False an attached adapter dataset is found automatically
 PRED_DIR      = f"{WORK}/preds"
 
 RUN_ZERO_SHOT_VAL = True    # baseline accuracy of the untuned model on the held-out split
@@ -119,6 +119,13 @@ if not os.path.isdir(MODEL_ID):   # pre-download once so parallel workers do not
     from huggingface_hub import snapshot_download
     MODEL_ID = snapshot_download(MODEL_ID)
 print("model at", MODEL_ID)
+
+if not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):
+    # inference-only run: use an adapter attached as a Kaggle dataset
+    found = sorted(glob.glob("/kaggle/input/**/adapter_config.json", recursive=True))
+    assert found, "DO_TRAIN=False but no adapter found: attach the adapter dataset or set ADAPTER_DIR"
+    ADAPTER_DIR = os.path.dirname(found[0])
+print("adapter dir:", ADAPTER_DIR)
 """
     ),
     code(
