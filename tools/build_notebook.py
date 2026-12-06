@@ -81,6 +81,7 @@ VAL_FRAC          = 0.10
 SEED              = 42
 TTA               = 5       # cyclic option shifts at inference (1..5)
 BATCH_SIZE        = 4
+GPUS_PER_MODEL    = 1       # 2 = one model split over both T4s (for models too large for one GPU)
 MAX_PIXELS        = 512 * 28 * 28   # caps visual tokens (~512) per image
 
 os.makedirs(SRC, exist_ok=True); os.makedirs(PRED_DIR, exist_ok=True); os.makedirs(f"{WORK}/logs", exist_ok=True)
@@ -165,16 +166,19 @@ def stream(cmd, env=None, log=None):
     if rc != 0: raise RuntimeError(f"command failed ({rc})")
 
 def run_sharded(args, tag):
-    \"\"\"Run infer.py once per GPU on disjoint shards, in parallel.\"\"\"
-    n = max(1, torch.cuda.device_count())
+    \"\"\"Run infer.py on disjoint shards in parallel: one process per GPU, or per GPU group.\"\"\"
+    n_gpu = max(1, torch.cuda.device_count())
+    per = max(1, min(GPUS_PER_MODEL, n_gpu))
+    n = n_gpu // per
+    extra = ["--device-map", "auto"] if per > 1 else []
     procs = []
     for k in range(n):
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(k))
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(str(k * per + j) for j in range(per)))
         log = open(f"{WORK}/logs/{tag}_{k}.log", "w")
         cmd = [sys.executable, f"{SRC}/infer.py", "--model-id", MODEL_ID, "--data-root", DATA_ROOT,
                "--out-dir", PRED_DIR, "--tta", str(TTA), "--batch-size", str(BATCH_SIZE),
                "--max-pixels", str(MAX_PIXELS), "--val-frac", str(VAL_FRAC), "--seed", str(SEED),
-               "--shard", str(k), "--num-shards", str(n), *args]
+               "--shard", str(k), "--num-shards", str(n), *extra, *args]
         procs.append((subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT), log, k))
     t0 = time.time()
     while any(p.poll() is None for p, _, _ in procs):

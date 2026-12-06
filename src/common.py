@@ -163,6 +163,9 @@ def load_model(model_id: str, quant: str = "4bit", adapter: str | None = None, d
             llm_int8_skip_modules=["visual", "vision_tower", "lm_head", "merger"],
         )
     kwargs["device_map"] = device_map if device_map is not None else ({"": 0} if quant == "4bit" else "auto")
+    if kwargs["device_map"] == "auto" and torch.cuda.device_count() > 1:
+        # leave headroom on each T4 for activations; GPU 0 also holds the vision tower inputs
+        kwargs["max_memory"] = {i: ("11GiB" if i == 0 else "13GiB") for i in range(torch.cuda.device_count())}
     model = AutoModelForImageTextToText.from_pretrained(model_id, **kwargs)
     if adapter:
         from peft import PeftModel

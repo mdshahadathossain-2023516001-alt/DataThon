@@ -94,6 +94,17 @@ def main():
         label = f"**{t}**" if t == "all" else t
         print(f"| {label} | {len(ids)} | " + " | ".join(cells) + " |")
 
+    for name, pattern in args.run:  # TTA ablation when per-shift probabilities were saved
+        rows = {r["id"]: r for path in sorted(glob.glob(pattern)) for r in C.load_jsonl(path)}
+        if all(rows[i].get("shift_probs") for i in gold):
+            k_max = min(len(rows[i]["shift_probs"]) for i in gold)
+            accs = []
+            for k in range(1, k_max + 1):
+                hit = sum(argmax([sum(sp[j] for sp in rows[i]["shift_probs"][:k]) for j in range(5)]) == gold[i]
+                          for i in gold)
+                accs.append(f"{k}: {100 * hit / len(gold):.1f}%")
+            print(f"\nTTA ablation `{name}` (number of cyclic shifts: accuracy): " + ", ".join(accs))
+
     if len(runs) >= 2:
         a, b = names[0], names[-1]
         fixed = sum(not correct[a][i] and correct[b][i] for i in gold)

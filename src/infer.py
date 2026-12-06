@@ -7,7 +7,8 @@ order and averaged. Using all 5 shifts puts every option in every position
 once, which cancels the model's letter/position bias.
 
 Runs on a single GPU; launch one process per GPU with --shard k --num-shards N
-(CUDA_VISIBLE_DEVICES=k) and combine with merge.py.
+(CUDA_VISIBLE_DEVICES=k) and combine with merge.py. Models too large for one T4
+(e.g. 32B in 4-bit) use --device-map auto to spread one process over both GPUs.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ def parse_args():
     p.add_argument("--model-id", default=C.DEFAULT_MODEL_ID)
     p.add_argument("--adapter", default=None, help="LoRA adapter folder (omit for zero-shot)")
     p.add_argument("--quant", default="4bit", choices=["4bit", "none"])
+    p.add_argument("--device-map", default=None, help="'auto' = split one model over all visible GPUs")
     p.add_argument("--data-root", default=None)
     p.add_argument("--split", default="test", choices=["test", "val", "train"])
     p.add_argument("--input-jsonl", default=None, help="custom input file (organizer format); overrides --split")
@@ -68,7 +70,7 @@ def main():
     print(f"shard {args.shard}/{args.num_shards}: {len(records)} samples, tta={args.tta}", flush=True)
 
     processor = C.load_processor(args.model_id)
-    model = C.load_model(args.model_id, quant=args.quant, adapter=args.adapter)
+    model = C.load_model(args.model_id, quant=args.quant, adapter=args.adapter, device_map=args.device_map)
     letter_ids = C.letter_token_ids(processor.tokenizer)
     device = C.model_device(model)
 
@@ -76,6 +78,7 @@ def main():
     # work items: (record index, shift)
     jobs = [(i, s) for i in range(len(records)) for s in shifts]
     probs = [[0.0] * 5 for _ in records]
+    shift_probs: list[dict] = [{} for _ in records]  # per-shift probabilities, original option order
     counts = [0] * len(records)
     img_cache: dict[int, object] = {}
     n_nan = 0
@@ -110,8 +113,11 @@ def main():
                     n_nan += 1
                     row = [0.2] * 5
                 perm = C.cyclic_perm(s)
+                orig = [0.0] * 5
                 for j in range(5):
+                    orig[perm[j]] = row[j]
                     probs[i][perm[j]] += row[j]
+                shift_probs[i][s] = [round(x, 6) for x in orig]
                 counts[i] += 1
             done = b + len(batch)
             if (done // args.batch_size) % 50 == 0 or done == len(jobs):
@@ -119,9 +125,10 @@ def main():
                 print(f"[shard {args.shard}] {done}/{len(jobs)} jobs, {el / 60:.1f} min, nan={n_nan}", flush=True)
 
     with open(out_path, "w", encoding="utf-8") as f:
-        for rec, pr, c in zip(records, probs, counts):
+        for rec, pr, c, sp in zip(records, probs, counts, shift_probs):
             pr = [x / max(1, c) for x in pr]
-            row = {"id": rec["id"], "probs": pr, "pred": C.LETTERS[max(range(5), key=lambda k: pr[k])]}
+            row = {"id": rec["id"], "probs": pr, "pred": C.LETTERS[max(range(5), key=lambda k: pr[k])],
+                   "shift_probs": [sp[s] for s in sorted(sp)]}
             if "answer" in rec:
                 row["answer"] = rec["answer"]
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
