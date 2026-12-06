@@ -87,7 +87,14 @@ os.makedirs(SRC, exist_ok=True); os.makedirs(PRED_DIR, exist_ok=True); os.makedi
     md("## 2. Environment\nT4 GPUs support fp16 but not bf16 / FlashAttention-2, so the code uses fp16 + SDPA attention."),
     code(
         """
-!pip install -q -U "transformers>=4.51,<5" "peft>=0.14" "accelerate>=1.3" "bitsandbytes>=0.45"
+PKGS = ["transformers>=4.51,<5", "peft>=0.14", "accelerate>=1.3", "bitsandbytes>=0.45"]
+# offline: install from an attached wheels folder (the output of the offline-wheels notebook) if there is one
+wheel_dirs = sorted({os.path.dirname(p) for p in glob.glob("/kaggle/input/**/transformers-*.whl", recursive=True)})
+if wheel_dirs:
+    print("offline install from", wheel_dirs[0])
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-index", "--find-links", wheel_dirs[0], *PKGS], check=True)
+else:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", *PKGS], check=True)
 import torch, transformers, peft
 print("torch", torch.__version__, "| transformers", transformers.__version__, "| peft", peft.__version__)
 print("GPUs:", [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())])
@@ -115,9 +122,21 @@ print("data:", DATA_ROOT, "| train", len(train_all), "-> fit", len(tr), "val", l
 from collections import Counter
 print("answer distribution:", sorted(Counter(r["answer"] for r in train_all).items()))
 
-if not os.path.isdir(MODEL_ID):   # pre-download once so parallel workers do not race
-    from huggingface_hub import snapshot_download
-    MODEL_ID = snapshot_download(MODEL_ID)
+def _is_qwen25vl(cfg_path):
+    try:
+        return json.load(open(cfg_path)).get("model_type") == "qwen2_5_vl"
+    except Exception:
+        return False
+
+if not os.path.isdir(MODEL_ID):
+    # offline: prefer a checkpoint attached as a Kaggle Model (qwen-lm/qwen2.5-vl/transformers/7b-instruct)
+    attached = sorted(os.path.dirname(p) for p in glob.glob("/kaggle/input/**/config.json", recursive=True)
+                      if _is_qwen25vl(p) and os.path.exists(os.path.join(os.path.dirname(p), "preprocessor_config.json")))
+    if attached:
+        MODEL_ID = attached[0]
+    else:   # online fallback: pre-download once so parallel workers do not race
+        from huggingface_hub import snapshot_download
+        MODEL_ID = snapshot_download(MODEL_ID)
 print("model at", MODEL_ID)
 
 if not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):

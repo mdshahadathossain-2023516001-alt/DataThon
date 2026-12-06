@@ -36,6 +36,7 @@ src/train.py       QLoRA training on one GPU (5-way CE on letter logits, option-
 src/infer.py       sharded inference with cyclic TTA -> <out-dir>/{zs|ft}_{split|custom}_shard{k}.jsonl
 src/merge.py       join shards / weighted ensemble -> submission.csv; prints accuracy when labels exist
 tools/build_notebook.py                     regenerates the Kaggle notebook from src/
+tools/error_analysis.py                     val error analysis by question type (analysis only, never used for predictions)
 notebooks/ruet_datathon_bangla_vqa.ipynb    GENERATED, do not hand-edit
 ```
 

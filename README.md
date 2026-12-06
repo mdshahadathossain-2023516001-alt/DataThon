@@ -55,8 +55,12 @@ script. `FULL_TRAIN=True` retrains on all 2,976 samples for the final submission
   personal machine.
 - **No external APIs** (no LLM, embedding or search calls) at any stage. Internet is used only during setup to
   `pip install` standard libraries and download the open-weight checkpoint from the Hugging Face Hub.
-- The inference pipeline is fully offline once the weights are local. Attach the checkpoint and adapter as
-  Kaggle datasets and set `MODEL_ID` / `ADAPTER_DIR` to those paths.
+- Inference runs **fully offline** (Internet off). Attach three inputs and the notebook finds them
+  automatically:
+  - the checkpoint `qwen-lm/qwen2.5-vl/transformers/7b-instruct` from Kaggle Models;
+  - the trained adapter, published as a private Kaggle dataset;
+  - a wheels folder for `transformers`, `peft`, `accelerate` and `bitsandbytes`, built by a small CPU
+    notebook with `pip download`, so the pip install step works without internet.
 - No hand-labelling, ID-based rules or leakage exploitation. Predictions come only from the model.
 - The organizer dataset is **not** committed to this repository (`.gitignore`), as §4 forbids redistribution.
 - Estimated budget for one session: about 3–4 h training plus about 2 h for test inference with 5× TTA on two
@@ -71,6 +75,7 @@ src/train.py       QLoRA fine-tuning (single T4)
 src/infer.py       sharded inference with cyclic TTA -> per-sample probabilities (jsonl)
 src/merge.py       merge shards / ensemble runs -> submission.csv (+ accuracy if labelled)
 tools/build_notebook.py   regenerates the Kaggle notebook from src/
+tools/error_analysis.py   per-question-type accuracy, calibration and letter bias on validation predictions
 notebooks/ruet_datathon_bangla_vqa.ipynb   end-to-end Kaggle notebook
 ```
 
@@ -81,8 +86,11 @@ notebooks/ruet_datathon_bangla_vqa.ipynb   end-to-end Kaggle notebook
 2. Upload `notebooks/ruet_datathon_bangla_vqa.ipynb` (File → Import Notebook) and **Run All**.
 3. The notebook runs, in order: the zero-shot validation baseline, QLoRA training, fine-tuned validation, and
    test inference. It writes `/kaggle/working/submission.csv`.
-4. Save the output `adapter/` folder as a Kaggle dataset. Later sessions can set `DO_TRAIN=False` and
-   `ADAPTER_DIR=/kaggle/input/<adapter-dataset>` to skip training.
+4. Save the output `adapter/` folder as a Kaggle dataset. In later sessions, attach it and set
+   `DO_TRAIN=False` to skip training. The notebook finds the attached adapter on its own.
+5. For a fully offline run, also attach the Qwen2.5-VL-7B-Instruct Kaggle Model and the wheels folder,
+   then turn **Internet off**. The notebook uses attached copies when it finds them and only falls back
+   to downloading when they are missing.
 
 Command-line equivalent (inside Kaggle):
 
@@ -113,6 +121,30 @@ Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in
 Inference on the 297 validation samples with 5× TTA takes about 15 min per shard on 2× T4 (about 1.2 s per
 forward pass). Fine-tuning adds +13.8 points over zero-shot. Adding the zero-shot model to an ensemble does
 not help, so the fine-tuned model alone is the default for the test set.
+
+### Error analysis (validation, `tools/error_analysis.py`)
+
+Question types come from a coarse keyword tagger on the Bengali question. It is used only for this analysis,
+never for predictions.
+
+| question type | n | zero-shot | fine-tuned |
+|---|---|---|---|
+| text in image (OCR) | 50 | 64.0% | 76.0% |
+| colour | 13 | 84.6% | 84.6% |
+| Bangladesh / world knowledge | 58 | 44.8% | 53.4% |
+| visual scene / object / action | 175 | 56.6% | 73.7% |
+| counting | 1 | 100.0% | 100.0% |
+| **all** | 297 | 56.9% | 70.7% |
+
+- Fine-tuning fixes 53 questions and breaks 12. Both models get 75 wrong.
+- Gains are largest on scene and action questions (+17.1 points) and on reading text in the image (+12.0).
+- Knowledge questions stay the hardest at 53.4%. Typical misses involve Bangladesh-specific facts: the
+  architect of the National Memorial, which river a palace stands on, which district a fruit comes from,
+  and similar local instruments, boats or farm work (দোতারা vs একতারা, ভেলা vs ডোঙ্গা, মই vs লাঙল).
+- Calibration is useful. The 141 answers with top probability ≥ 0.95 are 90.8% correct; the 17 answers
+  below 0.40 are 5.9% correct.
+- Predicted letters are close to the true distribution (A 64/64, B 53/62, C 69/60, D 69/60, E 42/51), so
+  cyclic TTA removes most of the position bias.
 
 Ablations worth reporting for the paper: TTA 1 vs 5 shifts; with and without option-permutation augmentation;
 `MAX_PIXELS` 256/512/1024 tokens; LoRA rank; 7B vs a larger or newer VLM.
