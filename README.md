@@ -125,6 +125,8 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 | Zero-shot Qwen2.5-VL-32B (4-bit, split over 2× T4) + 3× TTA | 64.3% (191/297) | — |
 | **QLoRA fine-tuned Qwen3-VL-8B + 5× TTA** | **74.1% (220/297)** | **0.7062** |
 | Zero-shot Qwen3.5-9B (4-bit, thinking off) + 5× TTA | 67.7% (201/297) | — |
+| **QLoRA fine-tuned Qwen3.5-9B + 5× TTA** | **76.1% (226/297)** | — |
+| **Ensemble: Qwen3.5-9B FT + Qwen3-VL-8B FT + Qwen2.5-VL-7B FT, equal weights** | **77.4% (230/297)** | — |
 | **Ensemble: Qwen3-VL-8B FT 0.7 + Qwen2.5-VL-7B FT 0.3** | **75.4% (224/297)** | **0.7224** |
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
@@ -153,6 +155,14 @@ does not fit. It needs fewer shifts, for example 3× TTA per model (about 9.7 h)
 67.7% zero-shot, 10.8 points above Qwen2.5-VL-7B zero-shot and 3.4 above the 32B, with no fp16 overflows on
 the T4 and about 1.3 s per forward pass. It reads text in images (74.0%) and handles scenes (69.1%) better than
 the 32B. Unlike the 32B, it still gains from TTA (1/3/5 shifts: 64.6% / 66.3% / 67.7%).
+
+Fine-tuned with the same recipe (QLoRA r=16 on the attention, MLP and Gated DeltaNet projections, 2 epochs, 669
+steps in 276 min on one T4, no non-finite losses), Qwen3.5-9B reaches **76.1%**, the best single model. It gains
+most on scenes (80.6% vs 74.9% for Qwen3-VL-8B) and trails Qwen3-VL-8B on text in images (78.0% vs 82.0%) and
+knowledge (58.6% vs 62.1%), so the two make different mistakes (31 vs 25 questions only one of them gets right).
+At high confidence (top probability ≥ 0.95, 171 of 297 questions) it is right 93% of the time. Averaging all three
+fine-tuned models with equal weights scores 77.4%. The best weights in a grid search score 231, but most weightings
+with every model at 0.2 or more score 229–231, so we keep equal weights instead of fitting them to 297 samples.
 
 **Qwen2.5-VL-32B** zero-shot reaches 64.3%, 7.4 points above the 7B zero-shot but well below either fine-tuned
 model. It needs both T4s for one model and runs at about 3.8 s per forward pass, so 10,000 hidden-test samples
