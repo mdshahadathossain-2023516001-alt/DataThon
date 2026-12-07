@@ -124,7 +124,7 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 | Fine-tuned, fully offline (Internet off, attached checkpoint) | 70.7% (210/297) | — |
 | Zero-shot Qwen2.5-VL-32B (4-bit, split over 2× T4) + 3× TTA | 64.3% (191/297) | — |
 | **QLoRA fine-tuned Qwen3-VL-8B + 5× TTA** | **74.1% (220/297)** | — |
-| **Ensemble: Qwen3-VL-8B FT 0.7 + Qwen2.5-VL-7B FT 0.3** | **75.4% (224/297)** | — |
+| **Ensemble: Qwen3-VL-8B FT 0.7 + Qwen2.5-VL-7B FT 0.3** | **75.4% (224/297)** | **0.74** |
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
 Inference on the 297 validation samples with 5× TTA takes about 15 min per shard on 2× T4 (about 1.2 s per
@@ -138,7 +138,8 @@ took 198 min. The public leaderboard score (0.6854) is within 2.2 points of vali
 Qwen2.5-VL-7B on reading text in the image (82.0% vs 76.0%) and on Bangladesh knowledge (62.1% vs 53.4%). The two
 models make different mistakes (Qwen3 fixes 37 and breaks 27 of Qwen2.5's answers), so averaging their
 probabilities helps: weights 0.6–0.9 on Qwen3 all score 220–224/297, best at 0.7. Averaging log-probabilities
-instead scored 1–2 samples higher at every weight, which is within noise on 297 samples.
+instead scored 1–2 samples higher at every weight, which is within noise on 297 samples. On the public
+leaderboard the ensemble scored 0.74, up from 0.6854 for Qwen2.5-VL-7B alone and again close to validation.
 
 Time budget for 10,000 hidden-test samples on 2× T4, scaled from the 3,947-sample test runs: Qwen3-VL-8B with 5× TTA
 takes about 7.7 h and fits in one 12 h session. The ensemble with both models at 5× TTA would take about 16 h and
