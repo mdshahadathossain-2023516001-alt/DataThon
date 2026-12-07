@@ -79,8 +79,10 @@ def main():
         lora_alpha=args.lora_alpha,
         lora_dropout=args.lora_dropout,
         bias="none",
-        # language-model projections only (the vision tower has its own *_proj layers)
-        target_modules=r"^(?!.*(visual|vision)).*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$",
+        # language-model projections only (the vision tower has its own *_proj layers);
+        # in_proj*/out_proj are the linear-attention (Gated DeltaNet) layers of Qwen3.5
+        target_modules=r"^(?!.*(visual|vision)).*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj"
+        r"|in_proj\w*|out_proj)$",
     )
     model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()

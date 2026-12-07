@@ -83,6 +83,7 @@ TTA               = 5       # cyclic option shifts at inference (1..5)
 BATCH_SIZE        = 4
 GPUS_PER_MODEL    = 1       # 2 = one model split over both T4s (for models too large for one GPU)
 MAX_PIXELS        = 512 * 28 * 28   # caps visual tokens (~512) per image
+TRANSFORMERS_SPEC = "transformers>=4.51,<5"   # Qwen3.5 needs "transformers>=5.2"
 
 os.makedirs(SRC, exist_ok=True); os.makedirs(PRED_DIR, exist_ok=True); os.makedirs(f"{WORK}/logs", exist_ok=True)
 """
@@ -90,7 +91,7 @@ os.makedirs(SRC, exist_ok=True); os.makedirs(PRED_DIR, exist_ok=True); os.makedi
     md("## 2. Environment\nT4 GPUs support fp16 but not bf16 / FlashAttention-2, so the code uses fp16 + SDPA attention."),
     code(
         """
-PKGS = ["transformers>=4.51,<5", "peft>=0.14", "accelerate>=1.3", "bitsandbytes>=0.45"]
+PKGS = [TRANSFORMERS_SPEC, "peft>=0.14", "accelerate>=1.3", "bitsandbytes>=0.45"]
 # offline: install from an attached wheels folder (the output of the offline-wheels notebook) if there is one
 wheel_dirs = sorted({os.path.dirname(p) for p in glob.glob("/kaggle/input/**/transformers-*.whl", recursive=True)})
 if wheel_dirs:

@@ -129,8 +129,10 @@ def build_messages(question: str, options: list[str]) -> list[dict]:
 
 
 def build_prompt(processor, question: str, options: list[str]) -> str:
+    # enable_thinking=False: Qwen3/3.5 templates otherwise open a <think> block, so the next
+    # token would be reasoning instead of the answer letter. Other templates ignore the flag.
     return processor.apply_chat_template(
-        build_messages(question, options), tokenize=False, add_generation_prompt=True
+        build_messages(question, options), tokenize=False, add_generation_prompt=True, enable_thinking=False
     )
 
 
@@ -181,9 +183,11 @@ def load_model(model_id: str, quant: str = "4bit", adapter: str | None = None, d
     quant='4bit' -> NF4 language model (vision tower and lm_head stay fp16).
     quant='none' -> full fp16 (needs both T4s via device_map='auto' for 7B)."""
     import torch
+    import transformers
     from transformers import AutoModelForImageTextToText, BitsAndBytesConfig
 
-    kwargs = dict(torch_dtype=torch.float16, attn_implementation="sdpa", trust_remote_code=True)
+    dtype_key = "dtype" if int(transformers.__version__.split(".")[0]) >= 5 else "torch_dtype"
+    kwargs = {dtype_key: torch.float16, "attn_implementation": "sdpa", "trust_remote_code": True}
     if quant == "4bit":
         kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
