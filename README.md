@@ -122,6 +122,9 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 | **QLoRA fine-tuned + 5× TTA** | **70.7% (210/297)** | **0.6854** |
 | Fine-tuned + zero-shot ensemble (0.7/0.3) | 70.0% (208/297) | — |
 | Fine-tuned, fully offline (Internet off, attached checkpoint) | 70.7% (210/297) | — |
+| Zero-shot Qwen2.5-VL-32B (4-bit, split over 2× T4) + 3× TTA | 64.3% (191/297) | — |
+| **QLoRA fine-tuned Qwen3-VL-8B + 5× TTA** | **74.1% (220/297)** | — |
+| **Ensemble: Qwen3-VL-8B FT 0.7 + Qwen2.5-VL-7B FT 0.3** | **75.4% (224/297)** | — |
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
 Inference on the 297 validation samples with 5× TTA takes about 15 min per shard on 2× T4 (about 1.2 s per
@@ -129,6 +132,23 @@ forward pass). Fine-tuning adds +13.8 points over zero-shot. Adding the zero-sho
 not help, so the fine-tuned model alone is the default for the test set. Test inference for 3,947 samples (5× TTA, 2× T4)
 took 198 min. The public leaderboard score (0.6854) is within 2.2 points of validation accuracy, so the
 297-sample hold-out is a reliable proxy.
+
+**Qwen3-VL-8B** (same recipe, `MODEL_TYPE=qwen3_vl`): the 5.5 h budget stopped training at step 631 of 669
+(330 min, no non-finite losses). Validation inference took 14 min and test inference 183 min on 2× T4. It beats
+Qwen2.5-VL-7B on reading text in the image (82.0% vs 76.0%) and on Bangladesh knowledge (62.1% vs 53.4%). The two
+models make different mistakes (Qwen3 fixes 37 and breaks 27 of Qwen2.5's answers), so averaging their
+probabilities helps: weights 0.6–0.9 on Qwen3 all score 220–224/297, best at 0.7. Averaging log-probabilities
+instead scored 1–2 samples higher at every weight, which is within noise on 297 samples.
+
+Time budget for 10,000 hidden-test samples on 2× T4, scaled from the 3,947-sample test runs: Qwen3-VL-8B with 5× TTA
+takes about 7.7 h and fits in one 12 h session. The ensemble with both models at 5× TTA would take about 16 h and
+does not fit. It needs fewer shifts, for example 3× TTA per model (about 9.7 h), which has to be re-validated.
+
+**Qwen2.5-VL-32B** zero-shot reaches 64.3%, 7.4 points above the 7B zero-shot but well below either fine-tuned
+model. It needs both T4s for one model and runs at about 3.8 s per forward pass, so 10,000 hidden-test samples
+would take about 10.6 h even without TTA, and QLoRA training of 32B does not fit on a T4. It is not used.
+Its TTA ablation (1/2/3 cyclic shifts: 64.0% / 64.3% / 64.3%) shows that a large model has little position
+bias left to cancel.
 
 ### Error analysis (validation, `tools/error_analysis.py`)
 
@@ -159,6 +179,8 @@ Ablations worth reporting for the paper: TTA 1 vs 5 shifts; with and without opt
 
 ## Third-party resources
 
-- Qwen2.5-VL (Apache-2.0): https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct
+- Qwen2.5-VL (Apache-2.0): https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct and
+  https://huggingface.co/Qwen/Qwen2.5-VL-32B-Instruct
+- Qwen3-VL (Apache-2.0): https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
 - Hugging Face `transformers`, `peft`, `accelerate`, `bitsandbytes`
 - QLoRA: Dettmers et al., 2023. LoRA: Hu et al., 2021.
