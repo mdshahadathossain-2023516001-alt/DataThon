@@ -126,7 +126,7 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 | **QLoRA fine-tuned Qwen3-VL-8B + 5× TTA** | **74.1% (220/297)** | **0.7062** |
 | Zero-shot Qwen3.5-9B (4-bit, thinking off) + 5× TTA | 67.7% (201/297) | — |
 | **QLoRA fine-tuned Qwen3.5-9B + 5× TTA** | **76.1% (226/297)** | — |
-| **Ensemble: Qwen3.5-9B FT + Qwen3-VL-8B FT + Qwen2.5-VL-7B FT, equal weights** | **77.4% (230/297)** | — |
+| **Ensemble: Qwen3.5-9B FT + Qwen3-VL-8B FT + Qwen2.5-VL-7B FT, equal weights** | **77.4% (230/297)** | **0.7665** |
 | **Ensemble: Qwen3-VL-8B FT 0.7 + Qwen2.5-VL-7B FT 0.3** | **75.4% (224/297)** | **0.7224** |
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
@@ -164,7 +164,8 @@ At high confidence (top probability ≥ 0.95, 171 of 297 questions) it is right 
 fine-tuned models with equal weights scores 77.4%. The best weights in a grid search score 231, but most weightings
 with every model at 0.2 or more score 229–231, so we keep equal weights instead of fitting them to 297 samples.
 Qwen3.5-9B test inference (3,947 samples, 5× TTA, 2× T4) took 167 min, about 7.0 h for 10,000 samples.
-The equal-weight three-model test submission agrees with the earlier two-model ensemble on 86.7% of rows.
+The equal-weight three-model test submission agrees with the earlier two-model ensemble on 86.7% of rows and
+scored 0.7665 on the public leaderboard, only 0.8 points below validation (the tuned 0.7/0.3 two-model ensemble lost 3.2).
 
 **Qwen2.5-VL-32B** zero-shot reaches 64.3%, 7.4 points above the 7B zero-shot but well below either fine-tuned
 model. It needs both T4s for one model and runs at about 3.8 s per forward pass, so 10,000 hidden-test samples
