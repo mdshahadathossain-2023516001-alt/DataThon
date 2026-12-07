@@ -124,6 +124,7 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 | Fine-tuned, fully offline (Internet off, attached checkpoint) | 70.7% (210/297) | — |
 | Zero-shot Qwen2.5-VL-32B (4-bit, split over 2× T4) + 3× TTA | 64.3% (191/297) | — |
 | **QLoRA fine-tuned Qwen3-VL-8B + 5× TTA** | **74.1% (220/297)** | — |
+| Zero-shot Qwen3.5-9B (4-bit, thinking off) + 5× TTA | 67.7% (201/297) | — |
 | **Ensemble: Qwen3-VL-8B FT 0.7 + Qwen2.5-VL-7B FT 0.3** | **75.4% (224/297)** | **0.74** |
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
@@ -144,6 +145,11 @@ leaderboard the ensemble scored 0.74, up from 0.6854 for Qwen2.5-VL-7B alone and
 Time budget for 10,000 hidden-test samples on 2× T4, scaled from the 3,947-sample test runs: Qwen3-VL-8B with 5× TTA
 takes about 7.7 h and fits in one 12 h session. The ensemble with both models at 5× TTA would take about 16 h and
 does not fit. It needs fewer shifts, for example 3× TTA per model (about 9.7 h), which has to be re-validated.
+
+**Qwen3.5-9B** (transformers 5, chat template with `enable_thinking=False`) is the strongest untuned model so far:
+67.7% zero-shot, 10.8 points above Qwen2.5-VL-7B zero-shot and 3.4 above the 32B, with no fp16 overflows on
+the T4 and about 1.3 s per forward pass. It reads text in images (74.0%) and handles scenes (69.1%) better than
+the 32B. Unlike the 32B, it still gains from TTA (1/3/5 shifts: 64.6% / 66.3% / 67.7%).
 
 **Qwen2.5-VL-32B** zero-shot reaches 64.3%, 7.4 points above the 7B zero-shot but well below either fine-tuned
 model. It needs both T4s for one model and runs at about 3.8 s per forward pass, so 10,000 hidden-test samples
@@ -183,5 +189,6 @@ Ablations worth reporting for the paper: TTA 1 vs 5 shifts; with and without opt
 - Qwen2.5-VL (Apache-2.0): https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct and
   https://huggingface.co/Qwen/Qwen2.5-VL-32B-Instruct
 - Qwen3-VL (Apache-2.0): https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
+- Qwen3.5 (Apache-2.0): https://huggingface.co/Qwen/Qwen3.5-9B
 - Hugging Face `transformers`, `peft`, `accelerate`, `bitsandbytes`
 - QLoRA: Dettmers et al., 2023. LoRA: Hu et al., 2021.
