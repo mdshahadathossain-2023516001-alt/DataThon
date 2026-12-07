@@ -163,6 +163,8 @@ knowledge (58.6% vs 62.1%), so the two make different mistakes (31 vs 25 questio
 At high confidence (top probability ≥ 0.95, 171 of 297 questions) it is right 93% of the time. Averaging all three
 fine-tuned models with equal weights scores 77.4%. The best weights in a grid search score 231, but most weightings
 with every model at 0.2 or more score 229–231, so we keep equal weights instead of fitting them to 297 samples.
+Qwen3.5-9B test inference (3,947 samples, 5× TTA, 2× T4) took 167 min, about 7.0 h for 10,000 samples.
+The equal-weight three-model test submission agrees with the earlier two-model ensemble on 86.7% of rows.
 
 **Qwen2.5-VL-32B** zero-shot reaches 64.3%, 7.4 points above the 7B zero-shot but well below either fine-tuned
 model. It needs both T4s for one model and runs at about 3.8 s per forward pass, so 10,000 hidden-test samples
