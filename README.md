@@ -96,6 +96,10 @@ notebooks/ruet_datathon_bangla_vqa.ipynb   end-to-end Kaggle notebook
 5. For a fully offline run, also attach the Qwen2.5-VL-7B-Instruct Kaggle Model and the wheels folder,
    then turn **Internet off**. The notebook uses attached copies when it finds them and only falls back
    to downloading when they are missing.
+6. Final offline ensemble: set `ENSEMBLE` to the three fine-tuned models (2 shifts each) and
+   `TRANSFORMERS_SPEC="transformers==5.27.0"`. Attach the Qwen3-VL-8B and Qwen2.5-VL-7B Kaggle Models, the
+   Qwen3.5-9B checkpoint plus transformers-5 wheels (a notebook output, since Kaggle Models has no 9B), and the
+   three adapters. Then turn **Internet off**.
 
 Command-line equivalent (inside Kaggle):
 
@@ -147,9 +151,24 @@ A 297-sample validation split has a standard error of about 2.5 points, so the 0
 noise. The ensemble agrees with Qwen3-VL-8B alone on 91% of test rows, yet it beats Qwen3-VL-8B alone (0.7062)
 by 1.6 points on the leaderboard, so combining models of different families helps on unseen data too.
 
-Time budget for 10,000 hidden-test samples on 2× T4, scaled from the 3,947-sample test runs: Qwen3-VL-8B with 5× TTA
-takes about 7.7 h and fits in one 12 h session. The ensemble with both models at 5× TTA would take about 16 h and
-does not fit. It needs fewer shifts, for example 3× TTA per model (about 9.7 h), which has to be re-validated.
+**Fitting the 12 h limit.** Scaled from the 3,947-sample test runs, 10,000 hidden-test samples at 5× TTA take
+about 7.0 h (Qwen3.5-9B), 7.7 h (Qwen3-VL-8B) and 8.3 h (Qwen2.5-VL-7B), so the three-model ensemble at 5× TTA
+(about 23.6 h) does not fit in one session. To choose fewer shifts we re-ran validation for Qwen3-VL-8B and
+Qwen2.5-VL-7B with per-shift probabilities saved, on the Kaggle Models checkpoints and transformers 5.27 (the
+version the offline run uses):
+
+| shifts | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Qwen3.5-9B FT | 218 | 226 | 223 | 226 | 226 |
+| Qwen3-VL-8B FT | 206 | 213 | 212 | 217 | 214 |
+| Qwen2.5-VL-7B FT | 202 | 204 | 208 | 210 | 211 |
+
+(correct out of 297). Under transformers 5 both older models agree with their transformers-4 runs on 272/297
+questions, mostly flipping low-confidence answers: Qwen2.5-VL-7B gains one question (211 vs 210) and Qwen3-VL-8B
+loses six (214 vs 220). With these runs the equal-weight ensemble at 5/5/5 shifts scores 227/297. Every
+configuration that fits in 11 h scores 225–229, a spread within noise, so we use **2 shifts per model**:
+227/297 (76.4%, the same as 5/5/5) in an estimated **9.8 h** for 10,000 samples, keeping all three models.
+The notebook runs this with `ENSEMBLE` (section 8b): one entry per model with its checkpoint, adapter and shifts.
 
 **Qwen3.5-9B** (transformers 5, chat template with `enable_thinking=False`) is the strongest untuned model so far:
 67.7% zero-shot, 10.8 points above Qwen2.5-VL-7B zero-shot and 3.4 above the 32B, with no fp16 overflows on

@@ -85,6 +85,12 @@ GPUS_PER_MODEL    = 1       # 2 = one model split over both T4s (for models too 
 MAX_PIXELS        = 512 * 28 * 28   # caps visual tokens (~512) per image
 TRANSFORMERS_SPEC = "transformers>=4.51,<5"   # Qwen3.5 needs "transformers>=5.2"
 
+# Multi-model mode: when non-empty, val/test inference runs every member and averages their probabilities
+# (equal weights). Each member: model_type (config.json), model_id (hub id or local path; an attached
+# checkpoint with the same model_type is preferred), adapter (name of the attached dataset / notebook output
+# holding adapter_config.json) and tta (cyclic shifts for this member).
+ENSEMBLE = []
+
 os.makedirs(SRC, exist_ok=True); os.makedirs(PRED_DIR, exist_ok=True); os.makedirs(f"{WORK}/logs", exist_ok=True)
 """
     ),
@@ -126,30 +132,43 @@ print("data:", DATA_ROOT, "| train", len(train_all), "-> fit", len(tr), "val", l
 from collections import Counter
 print("answer distribution:", sorted(Counter(r["answer"] for r in train_all).items()))
 
-def _is_qwen25vl(cfg_path):
-    try:
-        return json.load(open(cfg_path)).get("model_type") == MODEL_TYPE
-    except Exception:
-        return False
-
-if not os.path.isdir(MODEL_ID):
-    # offline: prefer a checkpoint attached as a Kaggle Model (e.g. qwen-lm/qwen2.5-vl/transformers/7b-instruct)
+def find_checkpoint(model_id, model_type):
+    # local folder for a checkpoint: as given, else one attached under /kaggle/input with the same
+    # config.json model_type (offline), else download it once (online)
+    if os.path.isdir(model_id):
+        return model_id
     attached = sorted(os.path.dirname(p) for p in glob.glob("/kaggle/input/**/config.json", recursive=True)
-                      if _is_qwen25vl(p) and os.path.exists(os.path.join(os.path.dirname(p), "preprocessor_config.json")))
+                      if _model_type(p) == model_type and os.path.exists(os.path.join(os.path.dirname(p), "preprocessor_config.json")))
     if attached:
-        MODEL_ID = attached[0]
-    else:   # online fallback: pre-download once so parallel workers do not race
-        from huggingface_hub import snapshot_download
-        MODEL_ID = snapshot_download(MODEL_ID)
-print("model at", MODEL_ID)
+        return attached[0]
+    from huggingface_hub import snapshot_download   # online fallback: pre-download so parallel workers do not race
+    return snapshot_download(model_id)
 
-NEED_ADAPTER = RUN_FT_VAL or RUN_TEST_INFERENCE
-if NEED_ADAPTER and not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):
-    # inference-only run: use an adapter attached as a Kaggle dataset
-    found = sorted(glob.glob("/kaggle/input/**/adapter_config.json", recursive=True))
-    assert found, "DO_TRAIN=False but no adapter found: attach the adapter dataset or set ADAPTER_DIR"
-    ADAPTER_DIR = os.path.dirname(found[0])
-print("adapter dir:", ADAPTER_DIR)
+def _model_type(cfg_path):
+    try:
+        return json.load(open(cfg_path)).get("model_type")
+    except Exception:
+        return None
+
+def find_adapter(name=None):
+    # folder of an attached adapter (adapter_config.json); name = the dataset / notebook-output name
+    pat = f"/kaggle/input/**/{name}/**/adapter_config.json" if name else "/kaggle/input/**/adapter_config.json"
+    found = sorted(glob.glob(pat, recursive=True))
+    assert found, f"no adapter found for {name or 'this run'}: attach the adapter dataset or notebook output"
+    return os.path.dirname(found[0])
+
+if ENSEMBLE:
+    for m in ENSEMBLE:
+        m["model_dir"] = find_checkpoint(m["model_id"], m["model_type"])
+        m["adapter_dir"] = find_adapter(m["adapter"])
+        print(f"ensemble member {m['name']}: model {m['model_dir']} | adapter {m['adapter_dir']} | tta {m['tta']}")
+else:
+    MODEL_ID = find_checkpoint(MODEL_ID, MODEL_TYPE)
+    print("model at", MODEL_ID)
+    NEED_ADAPTER = RUN_FT_VAL or RUN_TEST_INFERENCE
+    if NEED_ADAPTER and not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):
+        ADAPTER_DIR = find_adapter()   # inference-only run: use an attached adapter
+    print("adapter dir:", ADAPTER_DIR)
 """
     ),
     code(
@@ -166,7 +185,7 @@ def stream(cmd, env=None, log=None):
     if fh: fh.close()
     if rc != 0: raise RuntimeError(f"command failed ({rc})")
 
-def run_sharded(args, tag):
+def run_sharded(args, tag, model_id=None, tta=None, out_dir=None):
     \"\"\"Run infer.py on disjoint shards in parallel: one process per GPU, or per GPU group.\"\"\"
     n_gpu = max(1, torch.cuda.device_count())
     per = max(1, min(GPUS_PER_MODEL, n_gpu))
@@ -176,8 +195,8 @@ def run_sharded(args, tag):
     for k in range(n):
         env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(str(k * per + j) for j in range(per)))
         log = open(f"{WORK}/logs/{tag}_{k}.log", "w")
-        cmd = [sys.executable, f"{SRC}/infer.py", "--model-id", MODEL_ID, "--data-root", DATA_ROOT,
-               "--out-dir", PRED_DIR, "--tta", str(TTA), "--batch-size", str(BATCH_SIZE),
+        cmd = [sys.executable, f"{SRC}/infer.py", "--model-id", model_id or MODEL_ID, "--data-root", DATA_ROOT,
+               "--out-dir", out_dir or PRED_DIR, "--tta", str(tta or TTA), "--batch-size", str(BATCH_SIZE),
                "--max-pixels", str(MAX_PIXELS), "--val-frac", str(VAL_FRAC), "--seed", str(SEED),
                "--shard", str(k), "--num-shards", str(n), *extra, *args]
         procs.append((subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT), log, k))
@@ -220,7 +239,7 @@ print(open(f"{ADAPTER_DIR}/train_config.json").read() if os.path.exists(f"{ADAPT
     md("## 7. Fine-tuned model on the validation split\n(Not meaningful when `FULL_TRAIN=True`, because the split was trained on.)"),
     code(
         """
-if RUN_FT_VAL:
+if RUN_FT_VAL and not ENSEMBLE:
     run_sharded(["--split", "val", "--adapter", ADAPTER_DIR], "ft_val")
     stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_val_shard*.jsonl"])
     if RUN_ZERO_SHOT_VAL:
@@ -232,7 +251,7 @@ if RUN_FT_VAL:
     md("## 8. Test inference and submission"),
     code(
         """
-if RUN_TEST_INFERENCE:
+if RUN_TEST_INFERENCE and not ENSEMBLE:
     run_sharded(["--split", "test", "--adapter", ADAPTER_DIR], "ft_test")
     # row order = sample_submission.csv when present (competition rule), else test.jsonl
     sample_csv = f"{DATA_ROOT}/sample_submission.csv"
@@ -242,8 +261,38 @@ if RUN_TEST_INFERENCE:
     import pandas as pd
     sub = pd.read_csv(f"{WORK}/submission.csv")
     print(sub.shape, sub.answer.value_counts().to_dict())
-else:
+elif not ENSEMBLE:
     print("RUN_TEST_INFERENCE=False: skipped test inference (training-only run)")
+"""
+    ),
+    md("## 8b. Multi-model ensemble (only when `ENSEMBLE` is set)\nEach member predicts with its own checkpoint, "
+       "adapter and number of shifts; the probabilities are averaged with equal weights."),
+    code(
+        """
+if ENSEMBLE:
+    splits = (["val"] if RUN_FT_VAL else []) + (["test"] if RUN_TEST_INFERENCE else [])
+    t_start = time.time()
+    for split in splits:
+        for m in ENSEMBLE:
+            t0 = time.time()
+            out = f"{PRED_DIR}/{m['name']}"
+            run_sharded(["--split", split, "--adapter", m["adapter_dir"]], f"{m['name']}_{split}",
+                        model_id=m["model_dir"], tta=m["tta"], out_dir=out)
+            print(f"{m['name']} {split}: {(time.time() - t0) / 60:.1f} min", flush=True)
+            if split == "val":
+                stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{out}/ft_val_shard*.jsonl"])
+        preds = [a for m in ENSEMBLE for a in ("--pred", f"{PRED_DIR}/{m['name']}/ft_{split}_shard*.jsonl")]
+        cmd = [sys.executable, f"{SRC}/merge.py", *preds, "--weights", *["1"] * len(ENSEMBLE)]
+        if split == "test":
+            sample_csv = f"{DATA_ROOT}/sample_submission.csv"
+            order_args = ["--order-csv", sample_csv] if os.path.exists(sample_csv) else ["--order-jsonl", f"{DATA_ROOT}/test.jsonl"]
+            cmd += [*order_args, "--out", f"{WORK}/submission.csv"]
+        print(f"ensemble {split}:"); stream(cmd)
+    print(f"ensemble total {(time.time() - t_start) / 3600:.2f} h")
+    if "test" in splits:
+        import pandas as pd
+        sub = pd.read_csv(f"{WORK}/submission.csv")
+        print(sub.shape, sub.answer.value_counts().to_dict())
 """
     ),
     md(
