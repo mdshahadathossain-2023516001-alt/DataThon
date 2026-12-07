@@ -68,8 +68,8 @@ under `/kaggle/input/...`. `common.find_data_root()` finds it automatically.
 - The training loss and inference must use the **same prompt** (`build_prompt`) and the **same letter
   tokens** (`letter_token_ids`).
 - The adapter folder is a PEFT `save_pretrained` output. `train_config.json` inside it records the run.
-- The order of submission rows comes from `--order-jsonl` (the test file). Every test id must appear exactly
-  once.
+- The order of submission rows comes from `--order-csv` (`sample_submission.csv`, the competition rule) or
+  `--order-jsonl` (the test file). Every test id must appear exactly once.
 
 ## T4 / hardware notes
 

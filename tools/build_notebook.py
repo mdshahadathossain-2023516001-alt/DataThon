@@ -234,8 +234,11 @@ if RUN_FT_VAL:
         """
 if RUN_TEST_INFERENCE:
     run_sharded(["--split", "test", "--adapter", ADAPTER_DIR], "ft_test")
+    # row order = sample_submission.csv when present (competition rule), else test.jsonl
+    sample_csv = f"{DATA_ROOT}/sample_submission.csv"
+    order_args = ["--order-csv", sample_csv] if os.path.exists(sample_csv) else ["--order-jsonl", f"{DATA_ROOT}/test.jsonl"]
     stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_test_shard*.jsonl",
-            "--order-jsonl", f"{DATA_ROOT}/test.jsonl", "--out", f"{WORK}/submission.csv"])
+            *order_args, "--out", f"{WORK}/submission.csv"])
     import pandas as pd
     sub = pd.read_csv(f"{WORK}/submission.csv")
     print(sub.shape, sub.answer.value_counts().to_dict())

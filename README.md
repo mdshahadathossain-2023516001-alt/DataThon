@@ -104,7 +104,7 @@ python src/train.py --out /kaggle/working/adapter --epochs 2
 CUDA_VISIBLE_DEVICES=0 python src/infer.py --split test --adapter /kaggle/working/adapter --shard 0 --num-shards 2 &
 CUDA_VISIBLE_DEVICES=1 python src/infer.py --split test --adapter /kaggle/working/adapter --shard 1 --num-shards 2 &
 wait
-python src/merge.py --pred "/kaggle/working/preds/ft_test_shard*.jsonl" --order-jsonl <data>/test.jsonl --out submission.csv
+python src/merge.py --pred "/kaggle/working/preds/ft_test_shard*.jsonl" --order-csv <data>/sample_submission.csv --out submission.csv
 ```
 
 Hidden test or any organizer-format file:

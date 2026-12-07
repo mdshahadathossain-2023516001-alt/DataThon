@@ -2,7 +2,7 @@
 write a Kaggle submission (id,answer). Reports accuracy when labels exist.
 
 Example
-  python merge.py --pred "preds/ft_test_shard*.jsonl" --out submission.csv
+  python merge.py --pred "preds/ft_test_shard*.jsonl" --order-csv sample_submission.csv --out submission.csv
   python merge.py --pred "preds/ft_val_shard*.jsonl" --pred "preds/zs_val_shard*.jsonl" --weights 0.7 0.3
 """
 from __future__ import annotations
@@ -33,6 +33,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--pred", action="append", required=True, help="glob of shard files (repeatable)")
     p.add_argument("--weights", type=float, nargs="*", default=None)
+    p.add_argument("--order-csv", default=None,
+                   help="sample_submission.csv: write rows in its id order (takes precedence over --order-jsonl)")
     p.add_argument("--order-jsonl", default=None, help="write rows in this file's order (default: sorted ids)")
     p.add_argument("--out", default=None, help="submission CSV path")
     args = p.parse_args()
@@ -43,7 +45,11 @@ def main():
     ids = set(runs[0])
     for r in runs[1:]:
         assert set(r) == ids, "runs cover different ids"
-    if args.order_jsonl:
+    if args.order_csv:
+        with open(args.order_csv, newline="", encoding="utf-8-sig") as f:
+            order = [row["id"] for row in csv.DictReader(f)]
+        assert set(order) == ids, "prediction ids do not match --order-csv"
+    elif args.order_jsonl:
         order = [r["id"] for r in C.load_jsonl(args.order_jsonl)]
         assert set(order) == ids, "prediction ids do not match --order-jsonl"
     else:
@@ -64,6 +70,9 @@ def main():
     if labelled:
         print(f"accuracy = {correct / labelled:.4f} ({correct}/{labelled})")
     if args.out:
+        # submission rules: header id,answer; one row per test id, in order; uppercase A-E only
+        assert len(order) == len(set(order)), "duplicate ids in the row order"
+        assert all(preds[i] in C.LETTERS for i in order)
         with open(args.out, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["id", "answer"])
