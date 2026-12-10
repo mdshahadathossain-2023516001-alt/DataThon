@@ -70,6 +70,7 @@ SRC           = f"{WORK}/src"
 ADAPTER_DIR   = f"{WORK}/adapter"   # with DO_TRAIN=False an attached adapter dataset is found automatically
 ADAPTER_SOURCE = None       # exact attached dataset/kernel slug to use for inference
 INIT_ADAPTER_SOURCE = None  # exact attached dataset/kernel slug to continue training from
+EXTRA_TRAIN_SOURCE = None   # attached dataset with extra labelled *.jsonl (e.g. pseudo-labelled test rows)
 PRED_DIR      = f"{WORK}/preds"
 
 RUN_ZERO_SHOT_VAL = True    # baseline accuracy of the untuned model on the held-out split
@@ -296,6 +297,11 @@ if DO_TRAIN:
         cmd += ["--init-adapter", find_adapter(INIT_ADAPTER_SOURCE)]
     if SHUFFLE_SEED is not None:
         cmd += ["--shuffle-seed", str(SHUFFLE_SEED)]
+    if EXTRA_TRAIN_SOURCE:
+        extra = sorted(glob.glob(f"/kaggle/input/**/{EXTRA_TRAIN_SOURCE}/**/*.jsonl", recursive=True))
+        assert extra, f"no *.jsonl found in the attached {EXTRA_TRAIN_SOURCE}"
+        for path in extra:
+            cmd += ["--extra-jsonl", path]
     if FULL_TRAIN: cmd.append("--full-train")
     stream(cmd, env=dict(os.environ, CUDA_VISIBLE_DEVICES="0"), log=f"{WORK}/logs/train.log")
 print(open(f"{ADAPTER_DIR}/train_config.json").read() if os.path.exists(f"{ADAPTER_DIR}/train_config.json") else "no train_config.json")

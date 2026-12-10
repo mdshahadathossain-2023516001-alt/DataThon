@@ -45,10 +45,30 @@ def parse_args():
     p.add_argument("--full-train", action="store_true", help="also train on the validation split")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--shuffle-seed", type=int, help="override the training order and option shuffle seed")
+    p.add_argument("--extra-jsonl", action="append", default=[],
+                   help="extra labelled records (organizer format + answer, image paths relative to the data "
+                        "root), e.g. pseudo-labelled test rows; appended to the training split only (repeatable)")
     p.add_argument("--time-budget-hours", type=float, default=8.5)
     p.add_argument("--max-steps", type=int, default=0, help="debug: stop after N optimizer steps")
     p.add_argument("--log-every", type=int, default=20)
     return p.parse_args()
+
+
+def load_training_data(args):
+    """Training and held-out records. Extra records never touch the validation split."""
+    root = C.find_data_root(args.data_root)
+    records = C.load_jsonl(os.path.join(root, "train.jsonl"))
+    train, val = C.split_train_val(records, args.val_frac, args.seed)
+    extra_counts = {}
+    held_out = {r["id"] for r in val}
+    for path in args.extra_jsonl:
+        rows = C.load_jsonl(path)
+        for r in rows:
+            assert r.get("answer") in C.LETTERS and len(r["options_bn"]) == 5, f"bad extra record {r.get('id')}"
+            assert r["id"] not in held_out, f"extra record {r['id']} is in the validation split"
+        train = train + rows
+        extra_counts[os.path.basename(path)] = len(rows)
+    return root, train, val, extra_counts
 
 
 def main():
@@ -58,9 +78,7 @@ def main():
 
     C.set_seed(args.seed)
     t0 = time.time()
-    root = C.find_data_root(args.data_root)
-    records = C.load_jsonl(os.path.join(root, "train.jsonl"))
-    train, val = C.split_train_val(records, args.val_frac, args.seed)
+    root, train, val, extra_counts = load_training_data(args)
     if args.init_adapter and not args.full_train:
         with open(os.path.join(args.init_adapter, "train_config.json"), encoding="utf-8") as f:
             previous = json.load(f)
@@ -70,7 +88,7 @@ def main():
             raise ValueError("The initial adapter must use the same held-out validation split.")
     if args.full_train:
         train = train + val
-    print(f"data root={root} train={len(train)} val={len(val)} full_train={args.full_train}", flush=True)
+    print(f"data root={root} train={len(train)} val={len(val)} full_train={args.full_train} extra={extra_counts}", flush=True)
 
     processor = C.load_processor(args.model_id)
     model = C.load_model(args.model_id, quant="4bit")
@@ -183,7 +201,7 @@ def main():
     with open(os.path.join(args.out, "train_config.json"), "w") as f:
         json.dump(
             {**vars(args), "optimizer_steps": step, "samples_seen": seen, "skipped_nan": skipped,
-             "train_size": len(train), "val_size": len(val), "minutes": (time.time() - t0) / 60},
+             "train_size": len(train), "val_size": len(val), "extra_records": extra_counts, "minutes": (time.time() - t0) / 60},
             f, indent=2,
         )
     print(f"saved adapter to {args.out} after {step} steps ({(time.time() - t0) / 60:.1f} min)", flush=True)
