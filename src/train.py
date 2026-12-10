@@ -32,6 +32,7 @@ def parse_args():
     p.add_argument("--model-id", default=C.DEFAULT_MODEL_ID)
     p.add_argument("--data-root", default=None)
     p.add_argument("--out", default="/kaggle/working/adapter")
+    p.add_argument("--init-adapter", help="start from a PEFT adapter with a compatible training split")
     p.add_argument("--epochs", type=float, default=2.0)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--grad-accum", type=int, default=8)
@@ -43,6 +44,7 @@ def parse_args():
     p.add_argument("--val-frac", type=float, default=0.1)
     p.add_argument("--full-train", action="store_true", help="also train on the validation split")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--shuffle-seed", type=int, help="override the training order and option shuffle seed")
     p.add_argument("--time-budget-hours", type=float, default=8.5)
     p.add_argument("--max-steps", type=int, default=0, help="debug: stop after N optimizer steps")
     p.add_argument("--log-every", type=int, default=20)
@@ -52,13 +54,20 @@ def parse_args():
 def main():
     args = parse_args()
     import torch
-    from peft import LoraConfig, get_peft_model
+    from peft import LoraConfig, PeftModel, get_peft_model
 
     C.set_seed(args.seed)
     t0 = time.time()
     root = C.find_data_root(args.data_root)
     records = C.load_jsonl(os.path.join(root, "train.jsonl"))
     train, val = C.split_train_val(records, args.val_frac, args.seed)
+    if args.init_adapter and not args.full_train:
+        with open(os.path.join(args.init_adapter, "train_config.json"), encoding="utf-8") as f:
+            previous = json.load(f)
+        if previous.get("full_train") is not False or (
+            previous.get("seed"), previous.get("val_frac")
+        ) != (args.seed, args.val_frac):
+            raise ValueError("The initial adapter must use the same held-out validation split.")
     if args.full_train:
         train = train + val
     print(f"data root={root} train={len(train)} val={len(val)} full_train={args.full_train}", flush=True)
@@ -84,7 +93,11 @@ def main():
         target_modules=r"^(?!.*(visual|vision)).*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj"
         r"|in_proj\w*|out_proj)$",
     )
-    model = get_peft_model(model, lora_cfg)
+    if args.init_adapter:
+        print(f"continuing from {args.init_adapter} with a fresh optimizer", flush=True)
+        model = PeftModel.from_pretrained(model, args.init_adapter, is_trainable=True)
+    else:
+        model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()
 
     trainable = [p for p in model.parameters() if p.requires_grad]
@@ -103,7 +116,7 @@ def main():
         prog = (step - warmup) / max(1, total_steps - warmup)
         return args.lr * 0.5 * (1 + math.cos(math.pi * min(1.0, prog)))
 
-    rng = random.Random(args.seed)
+    rng = random.Random(args.shuffle_seed if args.shuffle_seed is not None else args.seed)
     order = []
     while len(order) < samples_total:
         ep = list(range(len(train)))

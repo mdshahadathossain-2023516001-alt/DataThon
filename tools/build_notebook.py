@@ -68,6 +68,8 @@ DATA_ROOT     = None        # None = auto-detect the competition data under /kag
 WORK          = "/kaggle/working"
 SRC           = f"{WORK}/src"
 ADAPTER_DIR   = f"{WORK}/adapter"   # with DO_TRAIN=False an attached adapter dataset is found automatically
+ADAPTER_SOURCE = None       # exact attached dataset/kernel slug to use for inference
+INIT_ADAPTER_SOURCE = None  # exact attached dataset/kernel slug to continue training from
 PRED_DIR      = f"{WORK}/preds"
 
 RUN_ZERO_SHOT_VAL = True    # baseline accuracy of the untuned model on the held-out split
@@ -75,15 +77,24 @@ DO_TRAIN          = True    # QLoRA fine-tuning (single T4)
 RUN_FT_VAL        = True    # fine-tuned model on the held-out split
 FULL_TRAIN        = False   # True = also train on the validation split (use for the final submission)
 RUN_TEST_INFERENCE = True   # predict the test set and write submission.csv (never auto-submits)
+ZERO_SHOT_TEST     = False  # run test inference without an adapter
 TRAIN_EPOCHS      = 2
 TRAIN_HOURS       = 6.0     # wall-clock budget for training, leaves time for test inference
+TRAIN_LR          = 1e-4
+TRAIN_MAX_PIXELS  = None   # None = use MAX_PIXELS for training too
+SHUFFLE_SEED      = None   # None = reuse SEED for training sample order
 VAL_FRAC          = 0.10
 SEED              = 42
 TTA               = 5       # cyclic option shifts at inference (1..5)
 BATCH_SIZE        = 4
+INFERENCE_DTYPE   = "float16"
+WIKI_INDEX        = None    # optional path to an attached offline Wikipedia index
 GPUS_PER_MODEL    = 1       # 2 = one model split over both T4s (for models too large for one GPU)
 MAX_PIXELS        = 512 * 28 * 28   # caps visual tokens (~512) per image
 TRANSFORMERS_SPEC = "transformers>=4.51,<5"   # Qwen3.5 needs "transformers>=5.2"
+MODEL_REVISION    = None   # optional Hugging Face checkpoint revision
+OFFLINE           = False  # True = require local wheels and weights
+SAVE_WHEELS       = False  # bundle the installed package versions for a later offline run
 
 # Multi-model mode: when non-empty, val/test inference runs every member and averages their probabilities
 # (equal weights). Each member: model_type (config.json), model_id (hub id or local path; an attached
@@ -97,14 +108,47 @@ os.makedirs(SRC, exist_ok=True); os.makedirs(PRED_DIR, exist_ok=True); os.makedi
     md("## 2. Environment\nT4 GPUs support fp16 but not bf16 / FlashAttention-2, so the code uses fp16 + SDPA attention."),
     code(
         """
+from packaging.requirements import Requirement
+from packaging.utils import parse_wheel_filename
+
 PKGS = [TRANSFORMERS_SPEC, "peft>=0.14", "accelerate>=1.3", "bitsandbytes>=0.45"]
 # offline: install from an attached wheels folder (the output of the offline-wheels notebook) if there is one
-wheel_dirs = sorted({os.path.dirname(p) for p in glob.glob("/kaggle/input/**/transformers-*.whl", recursive=True)})
+transformers_versions = Requirement(TRANSFORMERS_SPEC).specifier
+wheel_dirs = sorted({
+    os.path.dirname(p)
+    for p in glob.glob("/kaggle/input/**/transformers-*.whl", recursive=True)
+    if parse_wheel_filename(os.path.basename(p))[1] in transformers_versions
+})
 if wheel_dirs:
     print("offline install from", wheel_dirs[0])
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-index", "--find-links", wheel_dirs[0], *PKGS], check=True)
+elif OFFLINE:
+    raise FileNotFoundError("Attach a compatible package wheel bundle.")
 else:
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", *PKGS], check=True)
+if SAVE_WHEELS:
+    from importlib.metadata import distribution
+    from packaging.utils import canonicalize_name
+    # Preserve the accelerator-specific torch stack supplied by the Kaggle image.
+    pending = [Requirement(package) for package in PKGS]
+    visited, pinned = set(), {}
+    while pending:
+        package = pending.pop()
+        name = canonicalize_name(package.name)
+        key = (name, frozenset(package.extras))
+        if key in visited or name in {"torch", "torchvision", "torchaudio"}:
+            continue
+        visited.add(key)
+        installed = distribution(name)
+        pinned[name] = f"{name}=={installed.version}"
+        for child in map(Requirement, installed.requires or ()):
+            if child.marker is None or any(child.marker.evaluate({"extra": extra})
+                                           for extra in ("", *package.extras)):
+                pending.append(child)
+    subprocess.run([sys.executable, "-m", "pip", "download", "-q", "--only-binary=:all:",
+                    "--no-deps", "-d", f"{WORK}/wheels", *sorted(pinned.values())], check=True)
+if OFFLINE:
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", USE_HUB_KERNELS="NO")
 import torch, transformers, peft
 print("torch", torch.__version__, "| transformers", transformers.__version__, "| peft", peft.__version__)
 print("GPUs:", [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())])
@@ -113,7 +157,7 @@ print("GPUs:", [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_c
     md("## 3. Source code\nThe same files live in `src/` of the GitHub repository."),
 ]
 
-for name in ["common.py", "train.py", "infer.py", "merge.py"]:
+for name in ["common.py", "train.py", "infer.py", "merge.py", "wiki_retrieval.py"]:
     with open(os.path.join(SRC, name), encoding="utf-8") as f:
         body = f.read()
     # %%writefile does not expand Python variables, so the path is literal (= SRC below)
@@ -132,6 +176,14 @@ print("data:", DATA_ROOT, "| train", len(train_all), "-> fit", len(tr), "val", l
 from collections import Counter
 print("answer distribution:", sorted(Counter(r["answer"] for r in train_all).items()))
 
+if WIKI_INDEX:
+    import shutil
+    import tempfile
+
+    wiki_cache = tempfile.TemporaryDirectory(prefix="ruet-wiki-")
+    WIKI_INDEX = shutil.copyfile(WIKI_INDEX, os.path.join(wiki_cache.name, "bangla-wiki.sqlite"))
+    print("Bengali Wikipedia index copied to local storage", flush=True)
+
 def find_checkpoint(model_id, model_type):
     # local folder for a checkpoint: as given, else one attached under /kaggle/input with the same
     # config.json model_type (offline), else download it once (online)
@@ -139,10 +191,14 @@ def find_checkpoint(model_id, model_type):
         return model_id
     attached = sorted(os.path.dirname(p) for p in glob.glob("/kaggle/input/**/config.json", recursive=True)
                       if _model_type(p) == model_type and os.path.exists(os.path.join(os.path.dirname(p), "preprocessor_config.json")))
+    if len(attached) > 1:
+        raise ValueError(f"Multiple attached {model_type} checkpoints: set the exact path for {model_id}")
     if attached:
         return attached[0]
+    if OFFLINE:
+        raise FileNotFoundError(f"No attached checkpoint for {model_id}")
     from huggingface_hub import snapshot_download   # online fallback: pre-download so parallel workers do not race
-    return snapshot_download(model_id)
+    return snapshot_download(model_id, revision=MODEL_REVISION)
 
 def _model_type(cfg_path):
     try:
@@ -165,9 +221,10 @@ if ENSEMBLE:
 else:
     MODEL_ID = find_checkpoint(MODEL_ID, MODEL_TYPE)
     print("model at", MODEL_ID)
-    NEED_ADAPTER = RUN_FT_VAL or RUN_TEST_INFERENCE
-    if NEED_ADAPTER and not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):
-        ADAPTER_DIR = find_adapter()   # inference-only run: use an attached adapter
+    if ADAPTER_SOURCE:
+        ADAPTER_DIR = find_adapter(ADAPTER_SOURCE)
+    elif (RUN_FT_VAL or (RUN_TEST_INFERENCE and not ZERO_SHOT_TEST)) and not DO_TRAIN and not os.path.exists(f"{ADAPTER_DIR}/adapter_config.json"):
+        ADAPTER_DIR = find_adapter()
     print("adapter dir:", ADAPTER_DIR)
 """
     ),
@@ -191,12 +248,15 @@ def run_sharded(args, tag, model_id=None, tta=None, out_dir=None):
     per = max(1, min(GPUS_PER_MODEL, n_gpu))
     n = n_gpu // per
     extra = ["--device-map", "auto"] if per > 1 else []
+    if WIKI_INDEX:
+        extra += ["--wiki-index", WIKI_INDEX]
     procs = []
     for k in range(n):
         env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(str(k * per + j) for j in range(per)))
         log = open(f"{WORK}/logs/{tag}_{k}.log", "w")
         cmd = [sys.executable, f"{SRC}/infer.py", "--model-id", model_id or MODEL_ID, "--data-root", DATA_ROOT,
                "--out-dir", out_dir or PRED_DIR, "--tta", str(tta or TTA), "--batch-size", str(BATCH_SIZE),
+               "--dtype", INFERENCE_DTYPE,
                "--max-pixels", str(MAX_PIXELS), "--val-frac", str(VAL_FRAC), "--seed", str(SEED),
                "--shard", str(k), "--num-shards", str(n), *extra, *args]
         procs.append((subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT), log, k))
@@ -230,7 +290,12 @@ if RUN_ZERO_SHOT_VAL:
 if DO_TRAIN:
     cmd = [sys.executable, f"{SRC}/train.py", "--model-id", MODEL_ID, "--data-root", DATA_ROOT,
            "--out", ADAPTER_DIR, "--epochs", str(TRAIN_EPOCHS), "--time-budget-hours", str(TRAIN_HOURS),
-           "--val-frac", str(VAL_FRAC), "--seed", str(SEED), "--max-pixels", str(MAX_PIXELS)]
+           "--val-frac", str(VAL_FRAC), "--seed", str(SEED), "--lr", str(TRAIN_LR),
+           "--max-pixels", str(TRAIN_MAX_PIXELS or MAX_PIXELS)]
+    if INIT_ADAPTER_SOURCE:
+        cmd += ["--init-adapter", find_adapter(INIT_ADAPTER_SOURCE)]
+    if SHUFFLE_SEED is not None:
+        cmd += ["--shuffle-seed", str(SHUFFLE_SEED)]
     if FULL_TRAIN: cmd.append("--full-train")
     stream(cmd, env=dict(os.environ, CUDA_VISIBLE_DEVICES="0"), log=f"{WORK}/logs/train.log")
 print(open(f"{ADAPTER_DIR}/train_config.json").read() if os.path.exists(f"{ADAPTER_DIR}/train_config.json") else "no train_config.json")
@@ -239,7 +304,7 @@ print(open(f"{ADAPTER_DIR}/train_config.json").read() if os.path.exists(f"{ADAPT
     md("## 7. Fine-tuned model on the validation split\n(Not meaningful when `FULL_TRAIN=True`, because the split was trained on.)"),
     code(
         """
-if RUN_FT_VAL and not ENSEMBLE:
+if RUN_FT_VAL and not ENSEMBLE and not FULL_TRAIN:
     run_sharded(["--split", "val", "--adapter", ADAPTER_DIR], "ft_val")
     stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_val_shard*.jsonl"])
     if RUN_ZERO_SHOT_VAL:
@@ -252,11 +317,13 @@ if RUN_FT_VAL and not ENSEMBLE:
     code(
         """
 if RUN_TEST_INFERENCE and not ENSEMBLE:
-    run_sharded(["--split", "test", "--adapter", ADAPTER_DIR], "ft_test")
+    tag = "zs_test" if ZERO_SHOT_TEST else "ft_test"
+    adapter_args = [] if ZERO_SHOT_TEST else ["--adapter", ADAPTER_DIR]
+    run_sharded(["--split", "test", *adapter_args], tag)
     # row order = sample_submission.csv when present (competition rule), else test.jsonl
     sample_csv = f"{DATA_ROOT}/sample_submission.csv"
     order_args = ["--order-csv", sample_csv] if os.path.exists(sample_csv) else ["--order-jsonl", f"{DATA_ROOT}/test.jsonl"]
-    stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/ft_test_shard*.jsonl",
+    stream([sys.executable, f"{SRC}/merge.py", "--pred", f"{PRED_DIR}/{tag}_shard*.jsonl",
             *order_args, "--out", f"{WORK}/submission.csv"])
     import pandas as pd
     sub = pd.read_csv(f"{WORK}/submission.csv")

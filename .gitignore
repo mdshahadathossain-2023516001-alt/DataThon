@@ -3,11 +3,14 @@ images/
 *.jsonl
 sample_submission.csv
 submission.csv
+submission_*.csv
 # outputs / weights
 preds/
 adapter/
 logs/
 *.safetensors
 *.bin
+*.sqlite
+*.whl
 __pycache__/
 .ipynb_checkpoints/

@@ -2,6 +2,9 @@
 
 Solution for the RUET CSE Fest 2k27 AI Datathon (online qualifier on Kaggle).
 
+The current best public score is **0.767983** (submission `59629901`). The [v2 handoff](HANDOFF_V2.md)
+records the ensemble settings, inputs and Kaggle runs.
+
 ## Task
 
 Each sample is an image, a Bengali question (`question_bn`) and five Bengali options (`options_bn`, A–E).
@@ -79,9 +82,11 @@ src/common.py      data loading, deterministic split, image resizing, prompt, mo
 src/train.py       QLoRA fine-tuning (single T4)
 src/infer.py       sharded inference with cyclic TTA -> per-sample probabilities (jsonl)
 src/merge.py       merge shards / ensemble runs -> submission.csv (+ accuracy if labelled)
+src/wiki_retrieval.py    offline Bengali Wikipedia index and passage retrieval
 tools/build_notebook.py   regenerates the Kaggle notebook from src/
 tools/error_analysis.py   per-question-type accuracy, calibration and letter bias on validation predictions
 notebooks/ruet_datathon_bangla_vqa.ipynb   end-to-end Kaggle notebook
+notebooks/reproduction/                  source snapshots for the Wikipedia ensemble and calibration
 ```
 
 ## Reproduce on Kaggle
@@ -98,8 +103,13 @@ notebooks/ruet_datathon_bangla_vqa.ipynb   end-to-end Kaggle notebook
    to downloading when they are missing.
 6. Final offline ensemble: set `ENSEMBLE` to the three fine-tuned models (2 shifts each) and
    `TRANSFORMERS_SPEC="transformers==5.27.0"`. Attach the Qwen3-VL-8B and Qwen2.5-VL-7B Kaggle Models, the
-   Qwen3.5-9B checkpoint plus transformers-5 wheels (a notebook output, since Kaggle Models has no 9B), and the
-   three adapters. Then turn **Internet off**.
+   Qwen3.5-9B checkpoint mirror, transformers-5 wheels and the three adapters. Then turn **Internet off**.
+
+To continue an adapter, attach a private Kaggle input containing `adapter_config.json`, adapter weights,
+and `train_config.json`. Set `INIT_ADAPTER_SOURCE` to its slug and pin the backbone with `MODEL_REVISION`
+or an exact attached checkpoint path. The trainer uses a fresh optimizer and checks that the starting adapter
+used the same hold-out split. Adjust `TRAIN_LR`, `TRAIN_EPOCHS`, and `TRAIN_MAX_PIXELS` for the continuation.
+Set `OFFLINE=True` for offline inference with attached wheels and weights.
 
 Command-line equivalent (inside Kaggle):
 
@@ -132,6 +142,26 @@ python src/merge.py --pred "/kaggle/working/preds/ft_custom_shard*.jsonl" --orde
 | **QLoRA fine-tuned Qwen3.5-9B + 5× TTA** | **76.1% (226/297)** | — |
 | **Ensemble: Qwen3.5-9B FT + Qwen3-VL-8B FT + Qwen2.5-VL-7B FT, equal weights** | **77.4% (230/297)** | **0.7665** |
 | **Ensemble: Qwen3-VL-8B FT 0.7 + Qwen2.5-VL-7B FT 0.3** | **75.4% (224/297)** | **0.7224** |
+| Zero-shot Qwen3.8-27B, 4-bit across two T4s, two shifts | 68.7% (204/297) | — |
+| Ensemble with Qwen3.8-27B in the Qwen2.5 slot, one shift for Qwen3.8 | 76.8% (228/297) | — |
+| Qwen3.5-9B continued training, one epoch from the existing adapter | 72.1% (214/297) | — |
+| Ensemble with the continued Qwen3.5-9B adapter | 76.8% (228/297) | — |
+| Regularized ensemble calibration, evaluated with five held-out folds | 77.1% (229/297) | — |
+| Ensemble with high-resolution inference on the continued Qwen3.5 adapter | 75.8% (225/297) | — |
+| Ensemble with 1,024-token image budget on the original Qwen3.5 adapter, two shifts | 76.8% (228/297) | — |
+| Gemma 4 12B zero-shot, NF4 weights and FP32 arithmetic | 60.3% (179/297) | — |
+| Qwen3.5 with Wikipedia retrieval, two shifts | 70.0% (208/297) | — |
+| Ensemble with Wikipedia Qwen3.5 in place of the original Qwen3.5 | 76.4% (227/297) | — |
+| **Ensemble averaging the original and Wikipedia Qwen3.5 views at equal weight in one slot** | **77.8% (231/297)** | **0.767983** |
+
+The initial Gemma 4 12B offline experiment produced non-finite scores on all 594 passes. Its predictions are
+excluded from model comparisons. Inference can select FP32 compute and now stops early if its first predictions
+are all non-finite.
+
+The optional Wikipedia experiment indexes a pre-competition Bengali Wikipedia snapshot in SQLite FTS5 inside
+Kaggle. Each prompt retrieves short passages from the question and options automatically. The same retrieved
+text is used for both cyclic shifts. The indexed records retain article URLs and revision IDs for attribution.
+The evaluation compares replacement and averaging against the original held-out ensemble.
 
 Training run (Kaggle, one T4): 2 epochs on 2,679 samples, 669 optimizer steps in 339 min, no non-finite losses.
 Inference on the 297 validation samples with 5× TTA takes about 15 min per shard on 2× T4 (about 1.2 s per
@@ -225,5 +255,8 @@ Ablations worth reporting for the paper: TTA 1 vs 5 shifts; with and without opt
   https://huggingface.co/Qwen/Qwen2.5-VL-32B-Instruct
 - Qwen3-VL (Apache-2.0): https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
 - Qwen3.5 (Apache-2.0): https://huggingface.co/Qwen/Qwen3.5-9B
+- Qwen3.8 (Apache-2.0), validation only. [Pinned upstream weights](https://huggingface.co/Qwen/Qwen3.8-27B/tree/1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0) and [Kaggle mirror](https://www.kaggle.com/models/dangkhoa2016/qwen-qwen3-8-27b).
+- Gemma 4 12B (Apache-2.0), validation only. [Model card](https://huggingface.co/google/gemma-4-12B-it) and [official Kaggle checkpoint](https://www.kaggle.com/models/google/gemma-4/transformers/gemma-4-12b-it/2).
+- Bengali Wikipedia, November 2026 snapshot, CC BY-SA 4.0, by Bengali Wikipedia contributors. [Kaggle snapshot v2](https://www.kaggle.com/datasets/hurutta/bangla-wikipedia-dataset/versions/2) and [Wikimedia license information](https://dumps.wikimedia.org/legal.html).
 - Hugging Face `transformers`, `peft`, `accelerate`, `bitsandbytes`
 - QLoRA: Dettmers et al., 2023. LoRA: Hu et al., 2021.

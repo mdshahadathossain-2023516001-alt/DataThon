@@ -27,11 +27,13 @@ def parse_args():
     p.add_argument("--model-id", default=C.DEFAULT_MODEL_ID)
     p.add_argument("--adapter", default=None, help="LoRA adapter folder (omit for zero-shot)")
     p.add_argument("--quant", default="4bit", choices=["4bit", "none"])
+    p.add_argument("--dtype", default="float16", choices=["float16", "float32"])
     p.add_argument("--device-map", default=None, help="'auto' = split one model over all visible GPUs")
     p.add_argument("--data-root", default=None)
     p.add_argument("--split", default="test", choices=["test", "val", "train"])
     p.add_argument("--input-jsonl", default=None, help="custom input file (organizer format); overrides --split")
     p.add_argument("--image-root", default=None, help="folder that image paths are relative to")
+    p.add_argument("--wiki-index", help="optional local Bengali Wikipedia SQLite index")
     p.add_argument("--val-frac", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--tta", type=int, default=5, help="number of cyclic option shifts (1-5)")
@@ -70,9 +72,15 @@ def main():
     print(f"shard {args.shard}/{args.num_shards}: {len(records)} samples, tta={args.tta}", flush=True)
 
     processor = C.load_processor(args.model_id)
-    model = C.load_model(args.model_id, quant=args.quant, adapter=args.adapter, device_map=args.device_map)
+    model = C.load_model(args.model_id, quant=args.quant, adapter=args.adapter,
+                         device_map=args.device_map, dtype=args.dtype)
     letter_ids = C.letter_token_ids(processor.tokenizer)
     device = C.model_device(model)
+    wiki = None
+    if args.wiki_index:
+        from wiki_retrieval import WikiIndex
+
+        wiki = WikiIndex(args.wiki_index)
 
     shifts = list(range(max(1, min(5, args.tta))))
     # work items: (record index, shift)
@@ -81,6 +89,7 @@ def main():
     shift_probs: list[dict] = [{} for _ in records]  # per-shift probabilities, original option order
     counts = [0] * len(records)
     img_cache: dict[int, object] = {}
+    context = ""
     n_nan = 0
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -94,6 +103,8 @@ def main():
             for i, s in batch:
                 rec = records[i]
                 if i not in img_cache:
+                    if wiki:
+                        context = wiki.context(rec["question_bn"], rec["options_bn"])
                     try:
                         img_cache = {i: C.load_image(os.path.join(image_root, rec["image"]), args.max_pixels)}
                     except Exception as e:
@@ -102,10 +113,11 @@ def main():
 
                         img_cache = {i: Image.new("RGB", (448, 448), "white")}
                 perm = C.cyclic_perm(s)
-                prompts.append(C.build_prompt(processor, rec["question_bn"], C.permute_options(rec["options_bn"], perm)))
+                options = C.permute_options(rec["options_bn"], perm)
+                prompts.append(C.build_prompt(processor, rec["question_bn"], options, context))
                 images.append(img_cache[i])
             inputs = C.encode(processor, prompts, images, device)
-            with torch.autocast("cuda", dtype=torch.float16):
+            with torch.autocast("cuda", dtype=torch.float16, enabled=args.dtype == "float16"):
                 logits = C.last_token_logits(model, inputs)[:, letter_ids].float()
             p = torch.softmax(logits, dim=-1).cpu().tolist()
             for (i, s), row in zip(batch, p):
@@ -120,6 +132,8 @@ def main():
                 shift_probs[i][s] = [round(x, 6) for x in orig]
                 counts[i] += 1
             done = b + len(batch)
+            if n_nan == done and done >= min(8, len(jobs)):
+                raise FloatingPointError(f"All of the first {done} predictions were non-finite ({args.dtype}).")
             if (done // args.batch_size) % 50 == 0 or done == len(jobs):
                 el = time.time() - t0
                 print(f"[shard {args.shard}] {done}/{len(jobs)} jobs, {el / 60:.1f} min, nan={n_nan}", flush=True)

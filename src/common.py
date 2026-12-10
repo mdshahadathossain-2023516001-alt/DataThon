@@ -115,9 +115,14 @@ def build_user_text(question: str, options: list[str]) -> str:
     return "\n".join(lines)
 
 
-def build_messages(question: str, options: list[str]) -> list[dict]:
+def build_messages(question: str, options: list[str], context: str = "") -> list[dict]:
+    system = SYSTEM_PROMPT
+    if context:
+        system += ("\n\nOptional background from Bengali Wikipedia is quoted below. "
+                   "Use it only when it is relevant to the question and consistent with the image.\n"
+                   "<references>\n" + context + "\n</references>")
     return [
-        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+        {"role": "system", "content": [{"type": "text", "text": system}]},
         {
             "role": "user",
             "content": [
@@ -128,11 +133,11 @@ def build_messages(question: str, options: list[str]) -> list[dict]:
     ]
 
 
-def build_prompt(processor, question: str, options: list[str]) -> str:
+def build_prompt(processor, question: str, options: list[str], context: str = "") -> str:
     # enable_thinking=False: Qwen3/3.5 templates otherwise open a <think> block, so the next
     # token would be reasoning instead of the answer letter. Other templates ignore the flag.
     return processor.apply_chat_template(
-        build_messages(question, options), tokenize=False, add_generation_prompt=True, enable_thinking=False
+        build_messages(question, options, context), tokenize=False, add_generation_prompt=True, enable_thinking=False
     )
 
 
@@ -177,23 +182,24 @@ def load_processor(model_id: str):
     return processor
 
 
-def load_model(model_id: str, quant: str = "4bit", adapter: str | None = None, device_map=None):
-    """Load the VLM for a Tesla T4 (fp16 only, no bf16 / flash-attn).
+def load_model(model_id: str, quant: str = "4bit", adapter: str | None = None, device_map=None,
+               dtype: str = "float16"):
+    """Load the VLM for a Tesla T4 with SDPA and the selected compute precision.
 
-    quant='4bit' -> NF4 language model (vision tower and lm_head stay fp16).
-    quant='none' -> full fp16 (needs both T4s via device_map='auto' for 7B)."""
+    With NF4, the vision tower and lm_head use the selected floating-point dtype."""
     import torch
     import transformers
     from transformers import AutoModelForImageTextToText, BitsAndBytesConfig
 
     dtype_key = "dtype" if int(transformers.__version__.split(".")[0]) >= 5 else "torch_dtype"
-    kwargs = {dtype_key: torch.float16, "attn_implementation": "sdpa", "trust_remote_code": True}
+    compute_dtype = {"float16": torch.float16, "float32": torch.float32}[dtype]
+    kwargs = {dtype_key: compute_dtype, "attn_implementation": "sdpa", "trust_remote_code": True}
     if quant == "4bit":
         kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
             bnb_4bit_use_double_quant=True,
-            bnb_4bit_compute_dtype=torch.float16,
+            bnb_4bit_compute_dtype=compute_dtype,
             llm_int8_skip_modules=["visual", "vision_tower", "lm_head", "merger"],
         )
     kwargs["device_map"] = device_map if device_map is not None else ({"": 0} if quant == "4bit" else "auto")
@@ -239,6 +245,9 @@ def last_token_logits(model, inputs):
 
 
 def encode(processor, prompts: list[str], images: list, device):
+    # Gemma 4 interprets a flat list as multiple images for a single prompt.
+    if type(processor).__name__ in {"Gemma4Processor", "Gemma4UnifiedProcessor"}:
+        images = [[image] for image in images]
     inputs = processor(text=prompts, images=images, padding=True, return_tensors="pt")
     return {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
 
